@@ -387,9 +387,14 @@ class InimigoBase:
         if self.hp <= 0:
             self.vivo = False
             try:
-                from PPlay.sound import Sound
-                sfx = Sound(obter_caminho_asset("sfx_morte_inimigo"))
-                sfx.play()
+                from src.sistemas.sistema_audio import GerenciadorAudio
+                audio = GerenciadorAudio._instancia_ativa
+                if audio is not None and audio.mixer_disponivel:
+                    audio.tocar_sfx("sfx_morte_inimigo", pitch_aleatorio=False, min_intervalo_s=0.03)
+                else:
+                    from PPlay.sound import Sound
+                    sfx = Sound(obter_caminho_asset("sfx_morte_inimigo"))
+                    sfx.play()
             except (pygame.error, OSError, ImportError):
                 pass
         return dano_aplicado
@@ -422,8 +427,12 @@ class InimigoBase:
         if not self.vivo:
             return
 
-        draw_x = camera.transform_x(self.x) if camera else self.x
-        draw_y = camera.transform_y(self.y) if camera else self.y
+        if camera is not None and isinstance(getattr(camera, "x", None), (int, float)) and isinstance(getattr(camera, "y", None), (int, float)):
+            draw_x = self.x - camera.x
+            draw_y = self.y - camera.y
+        else:
+            draw_x = camera.transform_x(self.x) if camera else self.x
+            draw_y = camera.transform_y(self.y) if camera else self.y
 
         # Não desenha se fora da tela (margem dinâmica baseada no tamanho da entidade)
         largura_tela = getattr(janela, "largura", LARGURA_TELA)

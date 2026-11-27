@@ -922,19 +922,23 @@ class GameplayRenderMixin:
             or (self.chefe_final is not None and getattr(self.chefe_final, "vivo", False) and not self.boss_cutscene_ativa)
         )
         if mostrar_fft_boss and hasattr(self, "analisador_fft_boss") and self.analisador_fft_boss is not None:
-            pos_ms = -1
-            try:
-                if pygame.mixer.get_init():
-                    pos_ms = pygame.mixer.music.get_pos()
-            except Exception:
+            if getattr(self, "_boss_fft_frame_pronto", False) and getattr(self, "_boss_fft_bandas_frame", None) is not None:
+                bandas = self._boss_fft_bandas_frame
+                self._boss_fft_frame_pronto = False
+            else:
                 pos_ms = -1
-            if pos_ms is None or pos_ms < 0:
-                pos_ms = (self.boss_cutscene_timer if self.boss_cutscene_ativa else self.tempo_sobrevivencia) * 1000.0
-            bandas = self.analisador_fft_boss.obter_bandas(
-                float(pos_ms),
-                dt=float(getattr(self, "_ultimo_dt_draw", 1.0 / 60.0)),
-                num_bandas=28
-            )
+                try:
+                    if pygame.mixer.get_init():
+                        pos_ms = pygame.mixer.music.get_pos()
+                except Exception:
+                    pos_ms = -1
+                if pos_ms is None or pos_ms < 0:
+                    pos_ms = (self.boss_cutscene_timer if self.boss_cutscene_ativa else self.tempo_sobrevivencia) * 1000.0
+                bandas = self.analisador_fft_boss.obter_bandas(
+                    float(pos_ms),
+                    dt=float(getattr(self, "_ultimo_dt_draw", 1.0 / 60.0)),
+                    num_bandas=28
+                )
             num_barras = len(bandas)
             if num_barras > 0:
                 passo_x = vw / float(num_barras)

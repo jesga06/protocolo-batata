@@ -1117,11 +1117,12 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
                     dt_real,
                 )
 
-        # Leitura única de FFT do Boss (1x por frame em dt_real)
+        # Leitura única de FFT do Boss (1x por frame em dt_real; compartilhada em one-shot com draw())
         bass_energy_frame = 0.0
+        boss_vivo_fft = self.chefe_final is not None and self.chefe_final.vivo
+        cutscene_musica_fft = self.boss_cutscene_ativa and self.boss_cutscene_fase == "musica_in"
         if (
-            self.chefe_final is not None
-            and self.chefe_final.vivo
+            (boss_vivo_fft or cutscene_musica_fft)
             and hasattr(self, "analisador_fft_boss")
             and self.analisador_fft_boss is not None
         ):
@@ -1132,8 +1133,13 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
             except Exception:
                 pos_ms = -1
             if pos_ms is None or pos_ms < 0:
-                pos_ms = self.tempo_sobrevivencia * 1000.0
-            bass_energy_frame = self.analisador_fft_boss.obter_energia_grave(float(pos_ms), dt=dt_real)
+                pos_ms = (self.boss_cutscene_timer if self.boss_cutscene_ativa else self.tempo_sobrevivencia) * 1000.0
+            bandas_fft = self.analisador_fft_boss.obter_bandas(float(pos_ms), dt=dt_real, num_bandas=28)
+            self._boss_fft_bandas_frame = bandas_fft
+            self._boss_fft_frame_pronto = True
+            if bandas_fft:
+                graves = bandas_fft[:min(5, len(bandas_fft))]
+                bass_energy_frame = float(sum(graves) / float(len(graves)))
 
         # Sub-stepping seguro para dt_sim (mantém cada passo <= DT_CLAMP_MAX mesmo em 200% + 15 FPS)
         dt_sim_total = max(0.0, dt_real * vel_jogo_mult * whiteout_scale)
