@@ -7,6 +7,13 @@ from src.cenas.gameplay_combate import GameplayCombateMixin
 from src.cenas.gameplay_render import GameplayRenderMixin
 from src.entidades.jogador import Jogador
 from src.entidades.inimigo_base import InimigoBase
+from src.entidades.inimigo_padrao import InimigoPadrao
+from src.entidades.inimigo_rapido import InimigoRapido
+from src.entidades.inimigo_ranged import InimigoRanged
+from src.entidades.inimigo_phasing import InimigoPhasing
+from src.entidades.inimigo_impressora import InimigoImpressoraTermica
+from src.entidades.inimigo_ninja import InimigoNinja
+from src.entidades.inimigo_blindado import InimigoBlindado
 from src.entidades.projetil import Projetil
 from src.armas.pistola import Pistola
 from src.armas.melee import Melee
@@ -54,6 +61,7 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
     """
     Cena principal de combate e sobrevivência na arena.
     """
+    preenche_viewport_completo = True
     _tile_piso = None
     _btn_gear_img = None
     _slot_inv_img = None
@@ -236,6 +244,10 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
         self._melee_surf_cache: dict[int, pygame.Surface] = {}
         self._vsync_strip_surf = None
         self._cooldown_menu_toggle: float = 0.0
+        self._ultimo_mouse_visivel: bool | None = None
+        self._scavenger_estava_ativo: bool = False
+        self._boss_fft_bandas_frame = None
+        self._boss_fft_frame_pronto: bool = False
 
         # Inicialização da trilha sonora dinâmica (corte abrupto para anticipation)
         from src.sistemas.sistema_musica import obter_sistema_musica
@@ -796,14 +808,18 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
                 or not getattr(self.jogador, "vivo", True)
             )
             if not getattr(self, "_cursor_hw_ativo", False):
-                pygame.mouse.set_visible(mostrar_cursor_sistema)
+                if getattr(self, "_ultimo_mouse_visivel", None) is not mostrar_cursor_sistema:
+                    pygame.mouse.set_visible(mostrar_cursor_sistema)
+                    self._ultimo_mouse_visivel = mostrar_cursor_sistema
             elif mostrar_cursor_sistema:
                 try:
                     pygame.mouse.set_cursor(pygame.SYSTEM_CURSOR_ARROW)
                 except Exception:
                     pass
                 self._cursor_hw_ativo = False
-                pygame.mouse.set_visible(True)
+                if getattr(self, "_ultimo_mouse_visivel", None) is not True:
+                    pygame.mouse.set_visible(True)
+                    self._ultimo_mouse_visivel = True
 
         # 0. Se o Menu de Debug estiver ativo, processa seus inputs e congela o jogo
         if hasattr(self, "menu_debug"):
@@ -1338,7 +1354,7 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
                                         self._registrar_abate_inimigo(inim, mods)
             self.hologramas = [h for h in self.hologramas if getattr(h, "vivo", True)]
 
-        if hasattr(self, "efeitos_combate") and self.efeitos_combate is not None:
+        if hasattr(self, "efeitos_combate") and self.efeitos_combate is not None and getattr(self.efeitos_combate, "efeitos", True):
             ctx_tick = ContextoCombate(
                 cena=self,
                 jogador=self.jogador,
@@ -1362,22 +1378,46 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
             permitir_ranged = True
             hp_inim_mult = getattr(mods, "hp_inimigos_mult", 1.0) if mods else 1.0
             vel_inim_mult = getattr(mods, "vel_inimigos_mult", 1.0) if mods else 1.0
-            possui_elite = any(getattr(e, "is_elite", False) and getattr(e, "vivo", True) for e in self.inimigos) or (self.chefe_final is not None and self.chefe_final.vivo)
 
-            if self.chefe_final is not None and self.chefe_final.vivo:
+            boss_vivo = self.chefe_final is not None and self.chefe_final.vivo
+            possui_elite = boss_vivo
+            contagens_taticas = {"ranged": 0, "impressora": 0, "tank": 0, "ninja": 0}
+            total_vivos = 0
+            mobs_comuns_len = 0
+            ninjas_boss = 0
+            impressoras_boss = 0
+
+            for e in self.inimigos:
+                if not getattr(e, "vivo", True):
+                    continue
+                total_vivos += 1
+                if not possui_elite and getattr(e, "is_elite", False):
+                    possui_elite = True
+                nome_cls = type(e).__name__
+                is_ninja_e = getattr(e, "is_ninja", False)
+                if boss_vivo:
+                    if e != self.chefe_final and not getattr(e, "is_caixa_som", False):
+                        mobs_comuns_len += 1
+                        if is_ninja_e:
+                            ninjas_boss += 1
+                        elif nome_cls == "InimigoImpressoraTermica":
+                            impressoras_boss += 1
+                else:
+                    if nome_cls == "InimigoRanged":
+                        contagens_taticas["ranged"] += 1
+                    elif nome_cls == "InimigoImpressoraTermica":
+                        contagens_taticas["impressora"] += 1
+                    elif nome_cls == "InimigoTank":
+                        contagens_taticas["tank"] += 1
+                    elif is_ninja_e:
+                        contagens_taticas["ninja"] += 1
+
+            if boss_vivo:
                 if getattr(self.chefe_final, "estado", "") not in ("morte", ESTADO_MORTE):
                     # Durante o Chefe Final: ondas híbridas de especialistas coreografadas por fase (cap 24)
-                    from src.entidades.inimigo_padrao import InimigoPadrao
-                    from src.entidades.inimigo_rapido import InimigoRapido
-                    from src.entidades.inimigo_ranged import InimigoRanged
-                    from src.entidades.inimigo_phasing import InimigoPhasing
-                    from src.entidades.inimigo_impressora import InimigoImpressoraTermica
-                    from src.entidades.inimigo_ninja import InimigoNinja
-                    from src.entidades.inimigo_blindado import InimigoBlindado
-                    mobs_comuns = [e for e in self.inimigos if e.vivo and e != self.chefe_final and not getattr(e, "is_caixa_som", False)]
-                    ninjas_vivos = sum(1 for e in mobs_comuns if getattr(e, "is_ninja", False))
-                    impressoras_vivas = sum(1 for e in mobs_comuns if type(e).__name__ == "InimigoImpressoraTermica")
-                    if len(mobs_comuns) < 24 and random.random() < min(0.95, 1.6 * dt * 3.0):
+                    ninjas_vivos = ninjas_boss
+                    impressoras_vivas = impressoras_boss
+                    if mobs_comuns_len < 24 and random.random() < min(0.95, 1.6 * dt * 3.0):
                         ex, ey = self.spawner.gerar_posicao_spawn(
                             self.camera.x, self.camera.y,
                             view_w=LARGURA_TELA, view_h=ALTURA_TELA,
@@ -1436,21 +1476,6 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
                     if hasattr(self, "sistema_musica") and self.sistema_musica is not None
                     else None
                 )
-                contagens_taticas = {"ranged": 0, "impressora": 0, "tank": 0, "ninja": 0}
-                total_vivos = 0
-                for e in self.inimigos:
-                    if not getattr(e, "vivo", True):
-                        continue
-                    total_vivos += 1
-                    nome_cls = type(e).__name__
-                    if nome_cls == "InimigoRanged":
-                        contagens_taticas["ranged"] += 1
-                    elif nome_cls == "InimigoImpressoraTermica":
-                        contagens_taticas["impressora"] += 1
-                    elif nome_cls == "InimigoTank":
-                        contagens_taticas["tank"] += 1
-                    elif getattr(e, "is_ninja", False):
-                        contagens_taticas["ninja"] += 1
 
                 forcar_rajada = bool(getattr(mods, "inimigos_ranged_bullet_hell", False) or fogo_cruzado_ranged)
                 novos_inimigos = self.spawner.update(
@@ -1913,9 +1938,16 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
         val_coleta = str(self.config_sistema.obter_valor("coleta_inimiga")).lower() if hasattr(self, "config_sistema") and self.config_sistema else "desligado"
         coleta_ativa = getattr(mods, "coleta_inimiga", False) or (val_coleta in ("ligado", "true", "1"))
         if coleta_ativa:
+            self._scavenger_estava_ativo = True
             self.sistema_scavenger.update(dt, self.inimigos, self.sistema_drops.drops, mover_manualmente=False)
         else:
-            self.sistema_scavenger.desativar(self.inimigos)
+            if (
+                getattr(self, "_scavenger_estava_ativo", False)
+                or self.sistema_scavenger.scavenger_atual is not None
+                or self.sistema_scavenger.drop_alvo is not None
+            ):
+                self.sistema_scavenger.desativar(self.inimigos)
+                self._scavenger_estava_ativo = False
 
         # Verifica morte do jogador
         if not self.jogador.vivo:

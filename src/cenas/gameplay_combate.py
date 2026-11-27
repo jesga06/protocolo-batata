@@ -13,6 +13,7 @@ from src.armas.railgun import Railgun
 from src.entidades.projetil import Projetil
 from src.entidades.inimigos.geladeira_tsunami import ESTADO_MORTE
 from src.sistemas.efeitos_combate import ContextoCombate, EfeitoModoWireframe, obter_bandas_vsync_y
+from src.sistemas.spatial_grid import SpatialGrid
 from src.utils import constantes as _const
 from src.utils.constantes import (
     LARGURA_TELA, ALTURA_TELA,
@@ -1822,12 +1823,31 @@ class GameplayCombateMixin:
     def _sincronizar_hitboxes_wireframe(self, mods=None) -> None:
         """Expande (+30% inimigos / +35% todos os projéteis) ou restaura hitboxes conforme modo_wireframe."""
         ativo = bool(getattr(mods, "modo_wireframe", False)) if mods is not None else False
-        fator_inim = EfeitoModoWireframe.MULT_HITBOX_INIMIGO if ativo else 1.0
-        fator_proj = EfeitoModoWireframe.MULT_HITBOX_PROJETIL if ativo else 1.0
-        for inim in getattr(self, "inimigos", []):
-            EfeitoModoWireframe.sincronizar_entidade(inim, fator_inim)
-        for proj in getattr(self, "projeteis", []):
-            EfeitoModoWireframe.sincronizar_entidade(proj, fator_proj)
+        estava_ativo = getattr(self, "_wireframe_estava_ativo", False)
+        if not ativo and not estava_ativo:
+            return
+        if ativo:
+            fator_inim = EfeitoModoWireframe.MULT_HITBOX_INIMIGO
+            fator_proj = EfeitoModoWireframe.MULT_HITBOX_PROJETIL
+            for inim in getattr(self, "inimigos", []):
+                if getattr(inim, "_wf_escala_aplicada", 1.0) != fator_inim:
+                    EfeitoModoWireframe.sincronizar_entidade(inim, fator_inim)
+            for proj in getattr(self, "projeteis", []):
+                if getattr(proj, "_wf_escala_aplicada", 1.0) != fator_proj:
+                    EfeitoModoWireframe.sincronizar_entidade(proj, fator_proj)
+            self._wireframe_estava_ativo = True
+        else:
+            for inim in getattr(self, "inimigos", []):
+                if getattr(inim, "_wf_escala_aplicada", 1.0) != 1.0:
+                    EfeitoModoWireframe.sincronizar_entidade(inim, 1.0)
+            for proj in getattr(self, "projeteis", []):
+                if getattr(proj, "_wf_escala_aplicada", 1.0) != 1.0:
+                    EfeitoModoWireframe.sincronizar_entidade(proj, 1.0)
+            for echo in getattr(self, "tiros_echo_pendentes", []):
+                for proj in echo.get("projeteis", ()):
+                    if getattr(proj, "_wf_escala_aplicada", 1.0) != 1.0:
+                        EfeitoModoWireframe.sincronizar_entidade(proj, 1.0)
+            self._wireframe_estava_ativo = False
 
     def _atualizar_fisica_projeteis(
         self,
@@ -1937,11 +1957,16 @@ class GameplayCombateMixin:
                 zf["tick"] = zf.get("tick", 0.0) + dt
                 if zf["tick"] >= 0.35:
                     zf["tick"] = 0.0
+                    zx = zf["x"]
+                    zy = zf["y"]
+                    r_sq = zf["raio"] * zf["raio"]
                     for inim_f in self.inimigos:
                         if getattr(inim_f, "vivo", True) and not getattr(inim_f, "em_fase", False):
                             icx = inim_f.x + getattr(inim_f, "largura", 28) / 2.0
                             icy = inim_f.y + getattr(inim_f, "altura", 28) / 2.0
-                            if distancia(icx, icy, zf["x"], zf["y"]) <= zf["raio"]:
+                            dx_f = icx - zx
+                            dy_f = icy - zy
+                            if dx_f * dx_f + dy_f * dy_f <= r_sq:
                                 inim_f.receber_dano(10)
                                 if not inim_f.vivo:
                                     self._registrar_abate_inimigo(inim_f, mods)
@@ -1954,11 +1979,16 @@ class GameplayCombateMixin:
 
             for ze in self.zonas_estase:
                 ze["tempo"] -= dt
+                zx_e = ze["x"]
+                zy_e = ze["y"]
+                r_sq_e = ze["raio"] * ze["raio"]
                 for inim_e in self.inimigos:
                     if getattr(inim_e, "vivo", True):
                         icx = inim_e.x + getattr(inim_e, "largura", 28) / 2.0
                         icy = inim_e.y + getattr(inim_e, "altura", 28) / 2.0
-                        if distancia(icx, icy, ze["x"], ze["y"]) <= ze["raio"]:
+                        dx_e = icx - zx_e
+                        dy_e = icy - zy_e
+                        if dx_e * dx_e + dy_e * dy_e <= r_sq_e:
                             inim_e.slow_timer = max(getattr(inim_e, "slow_timer", 0.0), 0.35)
                             inim_e.slow_fator = 0.50
                             inim_e.vulneravel_estase_timer = 0.35
@@ -1992,7 +2022,7 @@ class GameplayCombateMixin:
         mult_explosivo = getattr(mods, "dano_explosivos_mult", 1.0) if mods else 1.0
         auto_dano = getattr(mods, "auto_dano", False) if mods else False
         efeitos = self._obter_efeitos_combate()
-        ctx_combate = self._construir_ctx_combate(mods) if efeitos is not None else None
+        ctx_combate = self._construir_ctx_combate(mods) if (efeitos is not None and getattr(efeitos, "efeitos", True)) else None
         efeito_ping = efeitos.obter_efeito("latencia_ping") if efeitos is not None else None
         if efeito_ping is not None:
             pos_hb = efeito_ping.obter_pos_hitbox_atrasada((centro_jogador_x, centro_jogador_y))
@@ -2002,6 +2032,12 @@ class GameplayCombateMixin:
             hb_jog_x = self.jogador.x
             hb_jog_y = self.jogador.y
 
+        grid = getattr(self, "_combat_spatial_grid", None)
+        if grid is None:
+            grid = SpatialGrid(96.0)
+            self._combat_spatial_grid = grid
+        grid.construir(self.inimigos)
+
         for proj in list(self.projeteis):
             if cutscene_congelada:
                 break
@@ -2010,6 +2046,7 @@ class GameplayCombateMixin:
 
             vel = float(getattr(proj, "velocidade", 0.0))
             largura_proj = max(1.0, float(getattr(proj, "largura", 8)))
+            altura_proj = max(1.0, float(getattr(proj, "altura", 8)))
             dist_frame = vel * dt
 
             x_fim = proj.x
@@ -2017,7 +2054,27 @@ class GameplayCombateMixin:
             x_ini = getattr(proj, "_x_ant", x_fim - getattr(proj, "dir_x", 0.0) * dist_frame)
             y_ini = getattr(proj, "_y_ant", y_fim - getattr(proj, "dir_y", 0.0) * dist_frame)
 
-            if dist_frame > largura_proj:
+            dono_proj = getattr(proj, "dono", "jogador")
+            eh_explosivo = getattr(proj, "explosivo", False)
+            candidatos_swept = None
+            if dono_proj != "inimigo":
+                sx0 = x_ini if x_ini < x_fim else x_fim
+                sy0 = y_ini if y_ini < y_fim else y_fim
+                sx1 = (x_ini if x_ini > x_fim else x_fim) + largura_proj
+                sy1 = (y_ini if y_ini > y_fim else y_fim) + altura_proj
+                candidatos_swept = grid.consultar_aabb(sx0, sy0, sx1, sy1)
+                expira_explosivo = eh_explosivo and (
+                    proj.tempo_vida_restante <= 0.0 or getattr(proj, "requer_detonacao_ao_expirar", False)
+                )
+                if not candidatos_swept and not auto_dano and not expira_explosivo:
+                    if proj.ativo:
+                        proj.x = x_fim
+                        proj.y = y_fim
+                    continue
+
+            if dono_proj != "inimigo" and not candidatos_swept and not auto_dano:
+                passos = [(x_fim, y_fim)]
+            elif dist_frame > largura_proj:
                 num_passos = max(1, int(math.ceil(dist_frame / largura_proj)))
                 passos = [
                     (x_ini + (x_fim - x_ini) * (s / num_passos),
@@ -2098,7 +2155,8 @@ class GameplayCombateMixin:
                     p_cy = proj.y + proj.altura / 2.0
                     r_exp = getattr(proj, "raio_explosao", 80.0)
 
-                    for inimigo in self.inimigos:
+                    lista_cand_exp = candidatos_swept if candidatos_swept is not None else self.inimigos
+                    for inimigo in lista_cand_exp:
                         if not inimigo.vivo or getattr(inimigo, "em_fase", False) or getattr(inimigo, "estado", "") in ("morte", ESTADO_MORTE):
                             continue
                         if colisao_aabb(
@@ -2150,16 +2208,18 @@ class GameplayCombateMixin:
                                 fx = p_cx + math.cos(ang_f) * 42.0
                                 fy = p_cy + math.sin(ang_f) * 42.0
                                 self.sistema_particulas.emitir_onda_choque(fx, fy, raio_max=38.0, cor=LARANJA_ALERTA)
-                                for inim_fr in self.inimigos:
+                                for inim_fr in grid.consultar_raio(fx, fy, 45.0):
                                     if getattr(inim_fr, "vivo", True) and not getattr(inim_fr, "em_fase", False):
-                                        if distancia(fx, fy, inim_fr.x + getattr(inim_fr, "largura", 28) / 2.0, inim_fr.y + getattr(inim_fr, "altura", 28) / 2.0) <= 45.0:
+                                        dx_fr = (inim_fr.x + getattr(inim_fr, "largura", 28) / 2.0) - fx
+                                        dy_fr = (inim_fr.y + getattr(inim_fr, "altura", 28) / 2.0) - fy
+                                        if dx_fr * dx_fr + dy_fr * dy_fr <= 2025.0:
                                             inim_fr.receber_dano(15)
                                             if not inim_fr.vivo:
                                                 self._registrar_abate_inimigo(inim_fr, mods)
 
                         # Onda de Choque (Tremor de Tela Ligado): tropeço/slow em inimigos próximos (sem empurrar Boss)
                         if getattr(mods, "screen_shake_stagger", False):
-                            for inim_st in self.inimigos:
+                            for inim_st in grid.consultar_raio(p_cx, p_cy, 140.0):
                                 if not inim_st.vivo or inim_st is self.chefe_final or getattr(inim_st, "is_boss", False):
                                     continue
                                 st_cx = inim_st.x + getattr(inim_st, "largura", 28) / 2.0
@@ -2169,13 +2229,17 @@ class GameplayCombateMixin:
                                     inim_st.x += dir_st_x * 22.0
                                     inim_st.y += dir_st_y * 22.0
                                     self._clamp_entidade_arena(inim_st)
+                                    grid.atualizar(inim_st)
                                     inim_st.slow_timer = max(getattr(inim_st, "slow_timer", 0.0), 1.5)
                                     inim_st.slow_fator = 0.50
                                     inim_st.cooldown_contato_atual = max(getattr(inim_st, "cooldown_contato_atual", 0.0), 0.6)
 
-                        hp_antes_map = {id(e): getattr(e, "hp", 0) for e in self.inimigos if getattr(e, "vivo", True)}
+                        candidatos_exp = grid.consultar_raio(p_cx, p_cy, r_exp)
+                        if alvo_direto is not None and alvo_direto not in candidatos_exp:
+                            candidatos_exp.append(alvo_direto)
+                        hp_antes_map = {id(e): getattr(e, "hp", 0) for e in candidatos_exp if getattr(e, "vivo", True)}
                         afetados = proj.explodir(
-                            self.inimigos,
+                            candidatos_exp,
                             jogador=self.jogador,
                             config_sistema=self.config_sistema,
                             mult_dano_explosivo=mult_explosivo,
@@ -2218,7 +2282,8 @@ class GameplayCombateMixin:
                                 self._registrar_abate_inimigo(inim, mods, origem=origem_abate_exp)
                         break
                 else:
-                    for inimigo in self.inimigos:
+                    lista_cand_bal = candidatos_swept if candidatos_swept is not None else self.inimigos
+                    for inimigo in lista_cand_bal:
                         if not inimigo.vivo or getattr(inimigo, "estado", "") in ("morte", ESTADO_MORTE):
                             continue
 
@@ -2278,6 +2343,7 @@ class GameplayCombateMixin:
                                         dano_final += int(res_imp["dano_extra"])
 
                             dx_k, dy_k = getattr(proj, "dir_x", 0.0), getattr(proj, "dir_y", 0.0)
+                            deslocou_inim = False
 
                             # Knockback individual por pellet (Escopeta / Drone de Combate)
                             kb_proj = float(getattr(proj, "knockback_forca", 0.0))
@@ -2285,6 +2351,7 @@ class GameplayCombateMixin:
                                 inimigo.x += dx_k * (kb_proj * 0.45)
                                 inimigo.y += dy_k * (kb_proj * 0.45)
                                 self._clamp_entidade_arena(inimigo)
+                                deslocou_inim = True
 
                             # Números de Dano (Texto com Peso): Empurrão leve no inimigo (exceto Boss)
                             if getattr(mods, "damage_numbers_knockback", False) and inimigo is not self.chefe_final and not getattr(inimigo, "is_boss", False):
@@ -2292,6 +2359,7 @@ class GameplayCombateMixin:
                                     inimigo.x += dx_k * 3.5
                                     inimigo.y += dy_k * 3.5
                                     self._clamp_entidade_arena(inimigo)
+                                    deslocou_inim = True
 
                             # Tremor de Tela (screen_shake_stagger): estendido para tiros balísticos (exceto Boss)
                             if getattr(mods, "screen_shake_stagger", False) and inimigo is not self.chefe_final and not getattr(inimigo, "is_boss", False):
@@ -2299,8 +2367,12 @@ class GameplayCombateMixin:
                                     inimigo.x += dx_k * 2.5
                                     inimigo.y += dy_k * 2.5
                                     self._clamp_entidade_arena(inimigo)
+                                    deslocou_inim = True
                                 inimigo.slow_timer = max(getattr(inimigo, "slow_timer", 0.0), 1.2)
                                 inimigo.slow_fator = 0.50
+
+                            if deslocou_inim:
+                                grid.atualizar(inimigo)
 
                             if getattr(proj, "refletido_parry", False):
                                 fonte_dano = (
@@ -2366,7 +2438,7 @@ class GameplayCombateMixin:
                                 if hasattr(self.sistema_particulas, "adicionar_marca_queimadura"):
                                     self.sistema_particulas.adicionar_marca_queimadura(p_cx_parry, p_cy_parry, raio=45.0)
                                 self.aplicar_shake(8.0, 0.18)
-                                for inim_sp in self.inimigos:
+                                for inim_sp in grid.consultar_raio(p_cx_parry, p_cy_parry, r_parry_exp):
                                     if inim_sp is inimigo or not getattr(inim_sp, "vivo", True):
                                         continue
                                     if getattr(inim_sp, "em_fase", False) or getattr(inim_sp, "estado", "") in ("morte", ESTADO_MORTE):
@@ -2440,8 +2512,10 @@ class GameplayCombateMixin:
                 proj.y = y_fim
 
         # Limpeza de entidades destruídas / inativas
-        self.projeteis = [p for p in self.projeteis if p.ativo]
-        self.inimigos = [e for e in self.inimigos if e.vivo]
+        if any(not p.ativo for p in self.projeteis):
+            self.projeteis = [p for p in self.projeteis if p.ativo]
+        if any(not e.vivo for e in self.inimigos):
+            self.inimigos = [e for e in self.inimigos if e.vivo]
 
     def _processar_eventos_blindagem(self, inimigo) -> None:
         """Consome eventos pendentes de rachadura/quebra/regeneração de placa e dispara VFX/SFX."""

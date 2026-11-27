@@ -45,6 +45,10 @@ class GerenciadorConfiguracoes:
         self.estatisticas: dict[str, Any] = self._criar_estatisticas_padrao()
         self.tutorial_visto: bool = False
         self.preferencias_mira: dict[str, Any] = {"cor": "ciano", "escala": 1.0}
+        self._mods_cache: Optional[ModificadoresGameplay] = None
+        self._mods_snap_desb: Optional[set[str]] = None
+        self._mods_snap_ativas: Optional[dict[str, Any]] = None
+        self._mods_snap_recomp: Optional[set[str]] = None
 
         self._inicializar_padroes()
 
@@ -250,10 +254,28 @@ class GerenciadorConfiguracoes:
 
     def obter_modificadores(self) -> ModificadoresGameplay:
         """Retorna a estrutura consolidada de modificadores matemáticos calculados."""
+        recomp_cfg = (
+            self.sistema_conquistas.recompensas.get("configuracao")
+            if getattr(self, "sistema_conquistas", None) is not None
+            else None
+        )
+        if (
+            self._mods_cache is not None
+            and self.desbloqueadas == self._mods_snap_desb
+            and self.ativas == self._mods_snap_ativas
+            and (recomp_cfg == self._mods_snap_recomp if recomp_cfg else not self._mods_snap_recomp)
+        ):
+            return self._mods_cache
+
         efetivas_desbloqueadas = {
             cid for cid in CONFIGURACOES_GAMEPLAY if self.is_desbloqueada(cid)
         }
-        return calcular_modificadores(efetivas_desbloqueadas, self.ativas)
+        mods = calcular_modificadores(efetivas_desbloqueadas, self.ativas)
+        self._mods_cache = mods
+        self._mods_snap_desb = self.desbloqueadas.copy()
+        self._mods_snap_ativas = self.ativas.copy()
+        self._mods_snap_recomp = recomp_cfg.copy() if recomp_cfg else set()
+        return mods
 
     def obter_configs_bloqueadas_level_up(self) -> list[ConfiguracaoDef]:
         """
