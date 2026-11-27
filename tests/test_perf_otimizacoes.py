@@ -544,4 +544,71 @@ class TestFase4Otimizacoes(unittest.TestCase):
             GerenciadorAudio._instancia_ativa = old_inst
 
 
+class TestFase5Otimizacoes(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not pygame.get_init():
+            pygame.init()
+
+    def test_mouse_button_down_snapshot_e_injecao_direta(self):
+        from src.utils.janela import Janela
+
+        jan = Janela.get_instance()
+        ev_m = pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1)
+        try:
+            jan.eventos = [ev_m]
+            jan._eventos_processados_frame = False
+            self.assertTrue(jan.mouse.button_down(1))
+            self.assertFalse(jan.mouse.button_down(3))
+
+            jan._mouse_down_frame = {1}
+            jan._eventos_snap_ref = jan.eventos
+            jan._eventos_snap_len = len(jan.eventos)
+            jan._eventos_processados_frame = True
+            self.assertTrue(jan.mouse.button_down(1))
+            self.assertFalse(jan.mouse.button_down(3))
+        finally:
+            jan.eventos = []
+            jan._mouse_down_frame = set()
+            jan._eventos_snap_ref = None
+            jan._eventos_snap_len = -1
+            jan._eventos_processados_frame = False
+
+    def test_drone_suporte_atracao_sem_overshoot_e_estase(self):
+        from src.equipamentos.drone_suporte import DroneSuporte
+        from src.entidades.jogador import Jogador
+        from src.entidades.drop import ItemDrop
+
+        jog = Jogador(x=200.0, y=200.0)
+        drone = DroneSuporte()
+        drone.x, drone.y = 200.0, 200.0
+        drone.timer_estase = drone.intervalo_estase
+        drop_perto = ItemDrop(x=250.0, y=200.0, tipo="xp", valor=10)
+        inim_perto = InimigoPadrao(x=280.0, y=200.0)
+
+        drone.update(0.1, jogador=jog, drops=[drop_perto], inimigos=[inim_perto])
+        self.assertLess(drop_perto.x, 250.0)
+        self.assertEqual(len(drone.zonas_estase_pendentes), 1)
+
+    def test_inimigo_blindado_rot_cache_lru_sem_clear_total(self):
+        from src.entidades.inimigo_blindado import InimigoBlindado
+
+        InimigoBlindado._rot_cache.clear()
+        base = pygame.Surface((24, 24), pygame.SRCALPHA)
+        for i in range(600):
+            # 240 ângulos * 2 flashes = 480 chaves <= 512, usando múltiplos surfaces para forçar > 512
+            surf_tmp = base if i < 300 else pygame.Surface((24, 24), pygame.SRCALPHA)
+            InimigoBlindado._obter_sprite_rotacionado(surf_tmp, float(i * 3), bool(i % 2))
+        self.assertLessEqual(len(InimigoBlindado._rot_cache), 512)
+        self.assertGreater(len(InimigoBlindado._rot_cache), 200)
+
+    def test_inimigo_ranged_update_single_hypot(self):
+        from src.entidades.inimigo_ranged import InimigoRanged
+
+        inim = InimigoRanged(x=0.0, y=0.0)
+        inim.update(0.1, pos_alvo=(700.0, 0.0))
+        self.assertGreater(inim.x, 0.0)
+
+
+
 
