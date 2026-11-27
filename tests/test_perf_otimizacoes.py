@@ -438,3 +438,110 @@ class TestFase3Otimizacoes(unittest.TestCase):
         self.assertEqual(len(chamado), 1)
 
 
+class TestFase4Otimizacoes(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not pygame.get_init():
+            pygame.init()
+
+    def test_fft_prefix_sum_paridade_exata_22k_e_44k(self):
+        import math
+        import numpy as np
+        from src.sistemas.sistema_audio import AnalisadorFFTBoss, _clamp
+
+        for sr in (22050, 44100):
+            ana = AnalisadorFFTBoss.__new__(AnalisadorFFTBoss)
+            ana._tamanho_fft = 1024
+            ana._tau_ataque = 0.025
+            ana._tau_queda = 0.090
+            ana._taxa_amostragem = sr
+            ana._janela_hann = np.hanning(1024).astype(np.float32)
+            ana._freqs = np.fft.rfftfreq(1024, d=1.0 / float(sr))
+            ana._cache_limites_bandas = {}
+            ana._cache_limites_bandas_np = {}
+            ana._bandas_suavizadas = []
+            t_arr = np.arange(sr, dtype=np.float32) / float(sr)
+            ana._amostras = (0.5 * np.sin(2.0 * np.pi * 65.0 * t_arr) + 0.25 * np.sin(2.0 * np.pi * 1200.0 * t_arr)).astype(np.float32)
+            ana._duracao_ms = 1000.0
+            ana._carregado = True
+
+            # Referência escalar
+            bloco = ana._amostras[:1024]
+            espectro = np.abs(np.fft.rfft(bloco * ana._janela_hann)) / (1024 * 0.5)
+            limites = ana._obter_limites_bandas(28)
+            alpha_a = 1.0 - math.exp(-0.016 / 0.025)
+            ref = []
+            for lo, hi in limites:
+                fatia = espectro[lo:hi]
+                en = float(np.sqrt(np.mean(fatia * fatia)))
+                db = 20.0 * math.log10(en + 1e-6)
+                br = _clamp((db + 60.0) / 54.0, 0.0, 1.0)
+                ref.append(_clamp(br * alpha_a, 0.0, 1.0))
+
+            vec = ana.obter_bandas(0.0, dt=0.016, num_bandas=28)
+            max_delta = max(abs(a - b) for a, b in zip(ref, vec))
+            self.assertLess(max_delta, 1e-5, f"sr={sr}: max_delta={max_delta}")
+
+    def test_boss_fft_one_shot_e_fallbacks(self):
+        from unittest.mock import patch
+        from src.entidades.inimigos.geladeira_tsunami import GeladeiraTsunami
+
+        cena = GameplayScene()
+        boss = GeladeiraTsunami(x=400.0, y=400.0)
+        boss.intro_concluida = True
+        cena.chefe_final = boss
+        cena.inimigos = [boss]
+
+        chamadas = []
+        orig_obter = cena.analisador_fft_boss.obter_bandas
+
+        def spy_obter(*args, **kwargs):
+            chamadas.append(1)
+            return orig_obter(*args, **kwargs)
+
+        with patch.object(cena.analisador_fft_boss, "obter_bandas", side_effect=spy_obter):
+            cena.loop(dt=0.016)
+            cena.draw()
+            # 1 única chamada em loop()+draw() normais
+            self.assertEqual(len(chamadas), 1)
+
+            # Fallback durante hitstop, pausa e draw() standalone
+            cena.hitstop_timer = 0.1
+            cena.loop(dt=0.016)
+            cena.draw()
+            self.assertEqual(len(chamadas), 2)
+
+            cena.hitstop_timer = 0.0
+            cena.pausado = True
+            cena.loop(dt=0.016)
+            cena.draw()
+            self.assertEqual(len(chamadas), 3)
+
+    def test_inimigo_e_drone_standalone_e_throttle_audio(self):
+        from src.sistemas.sistema_audio import GerenciadorAudio
+        from src.equipamentos.drone_combate import DroneCombate
+
+        old_inst = GerenciadorAudio._instancia_ativa
+        try:
+            GerenciadorAudio._instancia_ativa = None
+            inim = InimigoPadrao(x=100.0, y=100.0)
+            inim.hp = 1
+            inim.receber_dano(10)
+            self.assertFalse(inim.vivo)
+
+            drone = DroneCombate()
+            alvo = InimigoPadrao(x=150.0, y=100.0)
+            projs = drone.disparar_no_alvo(alvo)
+            self.assertGreaterEqual(len(projs), 1)
+
+            audio = GerenciadorAudio(inicializar_automaticamente=True)
+            if audio.mixer_disponivel:
+                c1 = audio.tocar_sfx("tiro_pistola", min_intervalo_s=0.05)
+                c2 = audio.tocar_sfx("tiro_pistola", min_intervalo_s=0.05)
+                self.assertIsNotNone(c1)
+                self.assertIsNone(c2)
+        finally:
+            GerenciadorAudio._instancia_ativa = old_inst
+
+
+
