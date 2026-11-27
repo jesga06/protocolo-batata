@@ -209,3 +209,139 @@ class TestFase1Otimizacoes(unittest.TestCase):
 
         self.assertEqual(p_echo.largura, 10)
         self.assertEqual(p_echo.altura, 10)
+
+
+class TestFase2Otimizacoes(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not pygame.get_init():
+            pygame.init()
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self._old_save = constantes.SAVE_FILE_PATH
+        constantes.SAVE_FILE_PATH = os.path.join(self._tmpdir.name, "perf_test_f2.json")
+
+    def tearDown(self):
+        constantes.SAVE_FILE_PATH = self._old_save
+        self._tmpdir.cleanup()
+
+    def test_piso_pre_assado_clipado_com_shake_negativo_e_zoom75(self):
+        cena = GameplayScene()
+        cena.camera.x = -25.0
+        cena.camera.y = -18.0
+        cena.shake_timer = 0.0
+        cena.draw()
+        # Verifica que a margem fora da arena (-25, -18) mantém a cor de fundo da arena
+        px_canto = cena.janela.screen.get_at((10, 10))[:3]
+        self.assertEqual(px_canto, constantes.CINZA_FUNDO)
+
+        cena.config_sistema.desbloqueadas.add("zoom")
+        cena.config_sistema.definir_valor("zoom", "75%")
+        cena.shake_timer = 0.2
+        cena.shake_intensidade = 10.0
+        cena.draw()
+        self.assertIsNotNone(cena._zoom75_surf)
+
+    def test_toasts_alpha_independente_do_text_surface_cache(self):
+        from src.utils.fontes import renderizar_texto_cacheado, carregar_fonte_sans
+
+        cena = GameplayScene()
+        fonte = carregar_fonte_sans(14, bold=True)
+        surf_hud = renderizar_texto_cacheado(fonte, "+5 XP", (255, 255, 255))
+        self.assertEqual(surf_hud.get_alpha(), 255)
+
+        cena.toasts_coleta = [
+            {"texto": "+5 XP", "cor": (255, 255, 255), "x": 100.0, "y": 100.0, "tempo": 0.1, "tempo_max": 1.0},
+            {"texto": "+5 XP", "cor": (255, 255, 255), "x": 150.0, "y": 100.0, "tempo": 0.9, "tempo_max": 1.0},
+        ]
+        surf_dest = pygame.Surface((1280, 720))
+        cena._desenhar_toasts(surf_dest)
+
+        self.assertEqual(surf_hud.get_alpha(), 255)
+        self.assertIsNot(cena.toasts_coleta[0]["_surf"], surf_hud)
+        self.assertIsNot(cena.toasts_coleta[0]["_surf"], cena.toasts_coleta[1]["_surf"])
+        self.assertLess(cena.toasts_coleta[0]["_surf"].get_alpha(), 60)
+        self.assertGreater(cena.toasts_coleta[1]["_surf"].get_alpha(), 200)
+
+    def test_pins_conquistas_cache_in_place_e_limpar_cache_fontes(self):
+        from src.ui.hud import HUD
+        from src.utils import fontes as mod_fontes
+        from src.utils.traducao import definir_idioma, obter_idioma
+
+        mod_fontes.limpar_cache_fontes()
+        self.assertEqual(len(mod_fontes._TEXT_CACHE), 0)
+
+        hud = HUD()
+        surf = pygame.Surface((1280, 720))
+        resumo = [{"id": "c1", "nome": "Teste Pin", "acao": "Fazer X", "recompensa_texto": "Rec", "atual": 1, "meta": 5, "progresso": 0.2, "concluida": False}]
+        hud.desenhar_pins_conquistas(surf, resumo)
+        self.assertEqual(len(hud._pin_card_cache), 1)
+        surf_1 = hud._pin_card_cache["c1"][1]
+
+        # Segundo frame idêntico reutiliza a mesma Surface
+        hud.desenhar_pins_conquistas(surf, resumo)
+        self.assertIs(hud._pin_card_cache["c1"][1], surf_1)
+
+        # Mudança de progresso substitui in-place (sem vazamento)
+        resumo[0]["atual"] = 2
+        resumo[0]["progresso"] = 0.4
+        hud.desenhar_pins_conquistas(surf, resumo)
+        self.assertEqual(len(hud._pin_card_cache), 1)
+        self.assertIsNot(hud._pin_card_cache["c1"][1], surf_1)
+
+        idioma_orig = obter_idioma()
+        try:
+            definir_idioma("pt_BR")
+            hud.desenhar_pins_conquistas(surf, resumo)
+            self.assertEqual(len(hud._pin_card_cache), 1)
+        finally:
+            definir_idioma(idioma_orig)
+
+        self.assertGreater(len(mod_fontes._TEXT_CACHE), 0)
+        mod_fontes.limpar_cache_fontes()
+        self.assertEqual(len(mod_fontes._TEXT_CACHE), 0)
+
+    def test_teclado_key_down_snapshot_e_injecao_direta(self):
+        from src.utils.janela import Janela
+
+        jan = Janela.get_instance()
+        jan.processar_eventos()
+        ev_k = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_e)
+        # Injeção direta sem chamar processar_eventos() deve usar fallback
+        jan.eventos = [ev_k]
+        self.assertTrue(jan.keyboard.key_down("e"))
+        self.assertFalse(jan.keyboard.key_down("q"))
+
+        # Snapshot validado
+        jan.eventos = [ev_k]
+        jan._keys_down_frame = {pygame.K_e}
+        jan._eventos_snap_ref = jan.eventos
+        jan._eventos_snap_len = len(jan.eventos)
+        jan._eventos_processados_frame = True
+        self.assertTrue(jan.keyboard.key_down("e"))
+        self.assertFalse(jan.keyboard.key_down("q"))
+
+    def test_janela_update_limpar_tela_false_e_display_gen(self):
+        from src.utils.janela import Janela
+
+        jan = Janela.get_instance()
+        jan.screen = jan.real_screen
+        jan._atualizar_metricas_viewport()
+        jan._forcar_limpeza_proximo_frame = False
+        jan.cor_fundo = (18, 22, 30)
+
+        jan.screen.fill((250, 10, 10))
+        jan.update(fps_alvo=0, limpar_tela=False)
+        # Se viewport cobre 100% da tela, fill foi pulado e pixel continua (250, 10, 10)
+        if jan.viewport_rect == (0, 0, jan.real_screen.get_width(), jan.real_screen.get_height()):
+            self.assertEqual(jan.screen.get_at((10, 10))[:3], (250, 10, 10))
+
+        # Ao incrementar display_gen via _aplicar_novo_real_screen, próximo frame força limpeza
+        gen_antes = jan._display_generation
+        jan._aplicar_novo_real_screen(jan.real_screen)
+        self.assertEqual(jan._display_generation, gen_antes + 1)
+        jan.screen.fill((250, 10, 10))
+        jan.update(fps_alvo=0, limpar_tela=False)
+        self.assertEqual(jan.screen.get_at((10, 10))[:3], (18, 22, 30))
+
