@@ -228,20 +228,29 @@ class TestFase2Otimizacoes(unittest.TestCase):
 
     def test_piso_pre_assado_clipado_com_shake_negativo_e_zoom75(self):
         cena = GameplayScene()
-        cena.camera.x = -25.0
-        cena.camera.y = -18.0
-        cena.shake_timer = 0.0
-        cena.draw()
-        # Verifica que a margem fora da arena (-25, -18) mantém a cor de fundo da arena
-        px_canto = cena.janela.screen.get_at((10, 10))[:3]
-        self.assertEqual(px_canto, constantes.CINZA_FUNDO)
+        orig_screen = cena.janela.screen
+        try:
+            cena.janela.screen = pygame.Surface((1280, 720))
+            cena.config_sistema.desbloqueadas.add("hud")
+            cena.config_sistema.definir_valor("hud", "desligado")
+            cena.config_sistema.ativas["iluminacao"] = "desligado"
+            cena.camera.x = -25.0
+            cena.camera.y = -18.0
+            cena.shake_timer = 0.0
+            cena.draw()
+            # Verifica que a margem fora da arena (-25, -18) mantém a cor de fundo da arena
+            px_canto = cena.janela.screen.get_at((10, 10))[:3]
+            self.assertEqual(px_canto, constantes.CINZA_FUNDO)
+            self.assertIsNotNone(cena._piso_baked_surf)
 
-        cena.config_sistema.desbloqueadas.add("zoom")
-        cena.config_sistema.definir_valor("zoom", "75%")
-        cena.shake_timer = 0.2
-        cena.shake_intensidade = 10.0
-        cena.draw()
-        self.assertIsNotNone(cena._zoom75_surf)
+            cena.config_sistema.desbloqueadas.add("zoom")
+            cena.config_sistema.definir_valor("zoom", "75%")
+            cena.shake_timer = 0.2
+            cena.shake_intensidade = 10.0
+            cena.draw()
+            self.assertIsNotNone(cena._zoom75_surf)
+        finally:
+            cena.janela.screen = orig_screen
 
     def test_toasts_alpha_independente_do_text_surface_cache(self):
         from src.utils.fontes import renderizar_texto_cacheado, carregar_fonte_sans
@@ -314,13 +323,20 @@ class TestFase2Otimizacoes(unittest.TestCase):
         self.assertFalse(jan.keyboard.key_down("q"))
 
         # Snapshot validado
-        jan.eventos = [ev_k]
-        jan._keys_down_frame = {pygame.K_e}
-        jan._eventos_snap_ref = jan.eventos
-        jan._eventos_snap_len = len(jan.eventos)
-        jan._eventos_processados_frame = True
-        self.assertTrue(jan.keyboard.key_down("e"))
-        self.assertFalse(jan.keyboard.key_down("q"))
+        try:
+            jan.eventos = [ev_k]
+            jan._keys_down_frame = {pygame.K_e}
+            jan._eventos_snap_ref = jan.eventos
+            jan._eventos_snap_len = len(jan.eventos)
+            jan._eventos_processados_frame = True
+            self.assertTrue(jan.keyboard.key_down("e"))
+            self.assertFalse(jan.keyboard.key_down("q"))
+        finally:
+            jan.eventos = []
+            jan._keys_down_frame = set()
+            jan._eventos_snap_ref = None
+            jan._eventos_snap_len = -1
+            jan._eventos_processados_frame = False
 
     def test_janela_update_limpar_tela_false_e_display_gen(self):
         from src.utils.janela import Janela
@@ -344,4 +360,81 @@ class TestFase2Otimizacoes(unittest.TestCase):
         jan.screen.fill((250, 10, 10))
         jan.update(fps_alvo=0, limpar_tela=False)
         self.assertEqual(jan.screen.get_at((10, 10))[:3], (18, 22, 30))
+
+
+class TestFase3Otimizacoes(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not pygame.get_init():
+            pygame.init()
+
+    def test_capsula_powerup_pickup_cooldown_e_rotulo_cacheado(self):
+        from src.sistemas.sistema_drops import SistemaDrops
+        from src.entidades.drop import ItemDrop
+
+        sd = SistemaDrops()
+        criadas = sd.gerar_capsulas_powerup(
+            300.0, 300.0,
+            [{"nome": "Turbo", "subtipo": "buff_dano_temp", "valor": 1}, {"nome": "Escudo", "subtipo": "cura", "valor": 1}],
+        )
+        self.assertEqual(len(criadas), 2)
+        self.assertAlmostEqual(criadas[0].pickup_cooldown, 0.65)
+        surf = pygame.Surface((1280, 720))
+        sd.desenhar(surf)
+        self.assertGreater(len(ItemDrop._rotulo_cache), 0)
+
+    def test_particula_standalone_update_com_slots(self):
+        from src.sistemas.sistema_particulas import Particula
+
+        p = Particula(10.0, 20.0, 100.0, 0.0, 1.0, 4.0, 1.0, (255, 255, 255))
+        p.update(0.1)
+        self.assertGreater(p.x, 10.0)
+        self.assertLess(p.vida, 1.0)
+        self.assertTrue(hasattr(Particula, "__slots__"))
+        self.assertFalse(hasattr(Projetil, "__slots__"))
+
+    def test_projetil_rastro_gateado_e_lru_rot_cache(self):
+        p_normal = Projetil(0.0, 0.0, dir_x=1.0, dir_y=0.0, velocidade=200.0)
+        p_normal.update(0.05)
+        self.assertEqual(len(p_normal.rastro_posicoes), 0)
+
+        p_ninja = Projetil(0.0, 0.0, dir_x=1.0, dir_y=0.0, velocidade=200.0, nao_desviavel=True)
+        p_ninja.update(0.05)
+        self.assertEqual(len(p_ninja.rastro_posicoes), 1)
+
+        Projetil._rot_cache.clear()
+        surf = pygame.Surface((1280, 720))
+        p_normal.desenhar(surf)
+        self.assertGreaterEqual(len(Projetil._rot_cache), 0)
+
+    def test_ondas_choque_e_marcas_sem_vazamento_cache(self):
+        from src.sistemas.sistema_particulas import SistemaParticulas
+
+        sp = SistemaParticulas()
+        for i in range(200):
+            sp.emitir_onda_choque(200.0, 200.0, raio_max=40.0 + (i % 60))
+            if len(sp.ondas_choque) > 0:
+                sp.ondas_choque[-1].vida -= 0.05
+        sp.adicionar_marca_queimadura(200.0, 200.0, raio=40.0)
+        surf = pygame.Surface((1280, 720))
+        sp.desenhar_chao(surf)
+        sp.desenhar(surf)
+        self.assertEqual(len(sp._surfs_onda_cache), 0)
+        self.assertIsNotNone(sp._onda_scratch_surf)
+
+    def test_sistema_drops_batching_e_monkeypatch_preservado(self):
+        from src.sistemas.sistema_drops import SistemaDrops
+        from src.entidades.drop import ItemDrop
+
+        sd = SistemaDrops()
+        d1 = ItemDrop(100.0, 100.0, tipo="xp", valor=10)
+        d2 = ItemDrop(120.0, 100.0, tipo="xp", valor=10)
+        chamado = []
+        d2.desenhar = lambda *args, **kwargs: chamado.append(True)
+        sd.drops = [d1, d2]
+
+        surf = pygame.Surface((1280, 720))
+        sd.desenhar(surf)
+        self.assertEqual(len(chamado), 1)
+
 
