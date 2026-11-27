@@ -14,11 +14,38 @@ from src.utils.constantes import (
     BRANCO, CINZA_FUNDO, VERMELHO_HP, VERDE_CURA,
     AMARELO_XP, AZUL_CIANO, DOURADO, LARANJA_ALERTA, ROXO_ACENTO,
 )
-from src.utils.fontes import carregar_fonte_sans, carregar_fonte_mono
+from src.utils.fontes import carregar_fonte_sans, carregar_fonte_mono, renderizar_texto_cacheado
 from src.utils.math_utils import clamp
 from src.sistemas.config_dados import CONFIGURACOES_GAMEPLAY
-from src.sistemas.efeitos_combate import obter_bandas_vsync_y
+from src.sistemas.efeitos_combate import ContextoCombate, obter_bandas_vsync_y
 from src.utils.traducao import t
+
+
+def _criar_surf_opaca(size: tuple[int, int], ref_screen=None) -> pygame.Surface:
+    """Cria Surface opaca compatível com o formato de pixel de `ref_screen`."""
+    if isinstance(ref_screen, pygame.Surface):
+        try:
+            return pygame.Surface(size, 0, ref_screen)
+        except Exception:
+            pass
+    surf = pygame.Surface(size)
+    if pygame.display.get_init() and pygame.display.get_surface() is not None:
+        try:
+            return surf.convert()
+        except pygame.error:
+            pass
+    return surf
+
+
+def _criar_surf_alpha(size: tuple[int, int]) -> pygame.Surface:
+    """Cria Surface com alpha por pixel aplicando convert_alpha() quando o display existir."""
+    surf = pygame.Surface(size, pygame.SRCALPHA)
+    if pygame.display.get_init() and pygame.display.get_surface() is not None:
+        try:
+            return surf.convert_alpha()
+        except pygame.error:
+            pass
+    return surf
 
 
 _CORES_MIRA_MAP = {
@@ -252,6 +279,29 @@ class GameplayRenderMixin:
         ox, oy, vw, vh, scale = self._obter_viewport_nativo(screen)
         scr_w, scr_h = screen.get_size() if hasattr(screen, "get_size") else (LARGURA_TELA, ALTURA_TELA)
 
+        disp_gen = getattr(self.janela, "_display_generation", 0) if hasattr(self, "janela") and self.janela else 0
+        if isinstance(screen, pygame.Surface):
+            screen_fmt = (disp_gen, screen.get_bitsize(), screen.get_masks())
+        else:
+            screen_fmt = (disp_gen, None, None)
+        if getattr(self, "_render_buffers_fmt", None) != screen_fmt:
+            self._zoom75_surf = None
+            self._world_canvas_surf = None
+            self._world_scaled_surf = None
+            self._vsync_strip_surf = None
+            self._inv_surf = None
+            self._motion_blur_surf = None
+            self._fog_surf = None
+            self._overlay_surf = None
+            self._hud_stats_pill_surf = None
+            self._piso_baked_surf = None
+            self._piso_baked_key = None
+            if hasattr(self, "_zoom_crop_cache"):
+                self._zoom_crop_cache.clear()
+            if hasattr(self, "_res_surf_cache"):
+                self._res_surf_cache.clear()
+            self._render_buffers_fmt = screen_fmt
+
         # Propagação da flag graficos_qualidade == "baixa"
         baixa_qualidade = (str(self.config_sistema.obter_valor("graficos_qualidade")).lower() == "baixa") if hasattr(self, "config_sistema") and self.config_sistema else False
         if hasattr(self, "janela") and self.janela:
@@ -279,7 +329,7 @@ class GameplayRenderMixin:
         if val_zoom == "75%":
             view_w, view_h, cam_base_x, cam_base_y = self._obter_viewport_zoom75()
             if self._zoom75_surf is None or self._zoom75_surf.get_size() != (view_w, view_h):
-                self._zoom75_surf = pygame.Surface((view_w, view_h))
+                self._zoom75_surf = _criar_surf_opaca((view_w, view_h), screen)
             world_surf = self._zoom75_surf
             self.camera.x = cam_base_x
             self.camera.y = cam_base_y
@@ -291,7 +341,7 @@ class GameplayRenderMixin:
         elif precisa_canvas_mundo:
             view_w, view_h = LARGURA_TELA, ALTURA_TELA
             if self._world_canvas_surf is None or self._world_canvas_surf.get_size() != (LARGURA_TELA, ALTURA_TELA):
-                self._world_canvas_surf = pygame.Surface((LARGURA_TELA, ALTURA_TELA))
+                self._world_canvas_surf = _criar_surf_opaca((LARGURA_TELA, ALTURA_TELA), screen)
             world_surf = self._world_canvas_surf
             self.janela.screen = world_surf
         else:
@@ -303,31 +353,50 @@ class GameplayRenderMixin:
             self.camera.x += random.uniform(-self.shake_intensidade, self.shake_intensidade)
             self.camera.y += random.uniform(-self.shake_intensidade, self.shake_intensidade)
 
-        # Fundo da arena
-        world_surf.fill((8, 12, 18) if modo_wireframe else CINZA_FUNDO)
-
-        # Renderização do piso ladrilhado visível (ou grade técnica em wireframe / baixa qualidade)
+        # Renderização do piso pré-assado clipado aos limites da arena (ou grade técnica em wireframe / baixa qualidade)
         tile_tam = 64 if modo_wireframe else 32
-        inicio_tx = max(0, int(self.camera.x // tile_tam))
-        fim_tx = min(int(self.largura_arena // tile_tam), int((self.camera.x + view_w) // tile_tam) + 1)
-        inicio_ty = max(0, int(self.camera.y // tile_tam))
-        fim_ty = min(int(self.altura_arena // tile_tam), int((self.camera.y + view_h) // tile_tam) + 1)
+        piso_key = (
+            view_w, view_h, tile_tam, modo_wireframe, baixa_qualidade,
+            id(self._tile_piso) if (not baixa_qualidade and not modo_wireframe) else 0,
+            screen_fmt,
+        )
+        if getattr(self, "_piso_baked_key", None) != piso_key or getattr(self, "_piso_baked_surf", None) is None:
+            bw_piso = view_w + tile_tam * 2
+            bh_piso = view_h + tile_tam * 2
+            baked = _criar_surf_opaca((bw_piso, bh_piso), world_surf)
+            baked.fill((8, 12, 18) if modo_wireframe else CINZA_FUNDO)
+            if self._tile_piso is not None and not baixa_qualidade and not modo_wireframe:
+                for bx in range(0, bw_piso, tile_tam):
+                    for by in range(0, bh_piso, tile_tam):
+                        baked.blit(self._tile_piso, (bx, by))
+            else:
+                cor_grade = (20, 58, 72) if modo_wireframe else (28, 32, 42)
+                for bx in range(0, bw_piso, tile_tam):
+                    for by in range(0, bh_piso, tile_tam):
+                        pygame.draw.rect(baked, cor_grade, (bx, by, tile_tam, tile_tam), 1)
+            self._piso_baked_surf = baked
+            self._piso_baked_key = piso_key
 
-        if self._tile_piso is not None and not baixa_qualidade and not modo_wireframe:
-            for tx in range(inicio_tx, fim_tx):
-                for ty in range(inicio_ty, fim_ty):
-                    wx = tx * tile_tam
-                    wy = ty * tile_tam
-                    world_surf.blit(self._tile_piso, (self.camera.transform_x(wx), self.camera.transform_y(wy)))
-        else:
-            cor_grade = (20, 58, 72) if modo_wireframe else (28, 32, 42)
-            for tx in range(inicio_tx, fim_tx):
-                for ty in range(inicio_ty, fim_ty):
-                    wx = tx * tile_tam
-                    wy = ty * tile_tam
-                    dx = self.camera.transform_x(wx)
-                    dy = self.camera.transform_y(wy)
-                    pygame.draw.rect(world_surf, cor_grade, (dx, dy, tile_tam, tile_tam), 1)
+        cam_ix = int(math.floor(self.camera.x))
+        cam_iy = int(math.floor(self.camera.y))
+        max_fx = (int(self.largura_arena) // tile_tam) * tile_tam
+        max_fy = (int(self.altura_arena) // tile_tam) * tile_tam
+        dst_x0 = max(0, -cam_ix)
+        dst_y0 = max(0, -cam_iy)
+        dst_x1 = min(view_w, max_fx - cam_ix)
+        dst_y1 = min(view_h, max_fy - cam_iy)
+
+        if dst_x0 > 0 or dst_y0 > 0 or dst_x1 < view_w or dst_y1 < view_h:
+            world_surf.fill((8, 12, 18) if modo_wireframe else CINZA_FUNDO)
+
+        if dst_x1 > dst_x0 and dst_y1 > dst_y0:
+            src_x = (cam_ix + dst_x0) % tile_tam
+            src_y = (cam_iy + dst_y0) % tile_tam
+            world_surf.blit(
+                self._piso_baked_surf,
+                (dst_x0, dst_y0),
+                area=pygame.Rect(src_x, src_y, dst_x1 - dst_x0, dst_y1 - dst_y0),
+            )
 
         # Linhas delimitadoras da arena
         borda_x0 = self.camera.transform_x(0)
@@ -681,8 +750,7 @@ class GameplayRenderMixin:
                     world_surf.blit(surf_cone, (int(ox_c - cx_b), int(oy_c - cy_b)))
 
         # Hooks visuais B+ (latencia_ping fantasma, sandbox_isolada, firewall_estatico, etc.)
-        if getattr(self, "efeitos_combate", None) is not None:
-            from src.sistemas.efeitos_combate import ContextoCombate
+        if getattr(self, "efeitos_combate", None) is not None and getattr(self.efeitos_combate, "efeitos", True):
             ctx_render = ContextoCombate(
                 cena=self,
                 jogador=self.jogador,
@@ -726,7 +794,7 @@ class GameplayRenderMixin:
             crop_y = clamp(pj_cy - crop_h // 2, 0, ALTURA_TELA - crop_h)
             crop_key = (crop_w, crop_h)
             if crop_key not in self._zoom_crop_cache:
-                self._zoom_crop_cache[crop_key] = pygame.Surface(crop_key)
+                self._zoom_crop_cache[crop_key] = _criar_surf_opaca(crop_key, screen)
             crop_surf = self._zoom_crop_cache[crop_key]
             crop_surf.blit(fonte_mundo, (0, 0), area=pygame.Rect(crop_x, crop_y, crop_w, crop_h))
             fonte_mundo = crop_surf
@@ -740,7 +808,7 @@ class GameplayRenderMixin:
             small_h = max(10, int(round(ALTURA_TELA * fator_res)))
             res_key = (small_w, small_h)
             if res_key not in self._res_surf_cache:
-                self._res_surf_cache[res_key] = pygame.Surface(res_key)
+                self._res_surf_cache[res_key] = _criar_surf_opaca(res_key, screen)
             small_surf = self._res_surf_cache[res_key]
             pygame.transform.scale(fonte_mundo, res_key, small_surf)
             fonte_mundo = small_surf
@@ -751,7 +819,7 @@ class GameplayRenderMixin:
                 pygame.transform.scale(fonte_mundo, (vw, vh), screen)
             else:
                 if self._world_scaled_surf is None or self._world_scaled_surf.get_size() != (vw, vh):
-                    self._world_scaled_surf = pygame.Surface((vw, vh))
+                    self._world_scaled_surf = _criar_surf_opaca((vw, vh), screen)
                 pygame.transform.scale(fonte_mundo, (vw, vh), self._world_scaled_surf)
                 screen.blit(self._world_scaled_surf, (ox, oy))
 
@@ -761,7 +829,7 @@ class GameplayRenderMixin:
             y1_b, y2_b = obter_bandas_vsync_y(getattr(self, "vsync_tear_y", 0.0), ALTURA_TELA)
             strip_h = max(6, int(round(14 * scale)))
             if self._vsync_strip_surf is None or self._vsync_strip_surf.get_size() != (vw, strip_h):
-                self._vsync_strip_surf = pygame.Surface((vw, strip_h))
+                self._vsync_strip_surf = _criar_surf_opaca((vw, strip_h), screen)
             lw1 = max(1, int(round(2 * scale)))
             bandas = [
                 (oy + int(round(y1_b * scale)), max(6, int(round(18 * scale)))),
@@ -783,7 +851,7 @@ class GameplayRenderMixin:
         val_ilum = self.config_sistema.obter_valor("iluminacao") if hasattr(self, "config_sistema") and self.config_sistema else "desligado"
         if val_ilum in (True, "Ligado", "ligado", "1"):
             if self._fog_surf is None or self._fog_surf.get_size() != (vw, vh):
-                self._fog_surf = pygame.Surface((vw, vh), pygame.SRCALPHA)
+                self._fog_surf = _criar_surf_alpha((vw, vh))
             fog = self._fog_surf
             fog.fill((8, 10, 15, 235))
             if val_zoom == "75%":
@@ -810,13 +878,13 @@ class GameplayRenderMixin:
         # =========================================================================
         # CAMADA 2: ESPAÇO DA TELA (SCREEN-SPACE HUD EM DPI NATIVO)
         # =========================================================================
-        self._desenhar_hud_tela(hud_visivel=hud_visivel)
+        self._desenhar_hud_tela(hud_visivel=hud_visivel, viewport=(ox, oy, vw, vh, scale))
 
         # Cores Invertidas (Config 17) - renderizado antes dos modais, sobre toda a viewport nativa
         val_cores = self.config_sistema.obter_valor("cores_invertidas") if hasattr(self, "config_sistema") and self.config_sistema else "desligado"
         if val_cores in (True, "Ligado", "ligado", "1"):
             if self._inv_surf is None or self._inv_surf.get_size() != (vw, vh):
-                self._inv_surf = pygame.Surface((vw, vh))
+                self._inv_surf = _criar_surf_opaca((vw, vh), screen)
             inv_surf = self._inv_surf
             inv_surf.fill((255, 255, 255))
             inv_surf.blit(screen, (0, 0), area=pygame.Rect(ox, oy, vw, vh), special_flags=pygame.BLEND_SUB)
@@ -887,13 +955,13 @@ class GameplayRenderMixin:
             and self.hud is not None
             and hasattr(self.hud, "desenhar_banners_desbloqueio")
         ):
-            self.hud.desenhar_banners_desbloqueio(screen, self.banners_desbloqueio)
+            self.hud.desenhar_banners_desbloqueio(screen, self.banners_desbloqueio, viewport=(ox, oy, vw, vh, scale))
 
         # Motion Blur (Config 6: motion_blur == "ligado") aplicado sobre TODA a tela (mundo, inimigos, projéteis, HUD e modais)
         val_blur = str(self.config_sistema.obter_valor("motion_blur")).lower() if hasattr(self, "config_sistema") and self.config_sistema else "desligado"
         if val_blur in ("ligado", "true", "1") and not self.boss_cutscene_ativa:
             if self._motion_blur_surf is None or self._motion_blur_surf.get_size() != (scr_w, scr_h):
-                self._motion_blur_surf = pygame.Surface((scr_w, scr_h))
+                self._motion_blur_surf = _criar_surf_opaca((scr_w, scr_h), screen)
                 self._motion_blur_surf.set_alpha(155)
                 self._motion_blur_surf.blit(screen, (0, 0))
             else:
@@ -1013,10 +1081,11 @@ class GameplayRenderMixin:
             return self._obter_sprite_icone(chave_padrao)
         return None
 
-    def _desenhar_hud_tela(self, hud_visivel: bool = True):
+    def _desenhar_hud_tela(self, hud_visivel: bool = True, viewport: tuple | None = None):
         """Renderiza o HUD fixo na tela em DPI nativo: inventário, vitais, telemetria e botão de configurações."""
         screen = self.janela.screen
-        ox, oy, vw, vh, s = self._obter_viewport_nativo(screen)
+        vp = viewport if viewport is not None else self._obter_viewport_nativo(screen)
+        ox, oy, vw, vh, s = vp
         px_x = lambda lx: ox + int(round(lx * s))
         px_y = lambda ly: oy + int(round(ly * s))
         px_s = lambda v: max(1, int(round(v * s)))
@@ -1035,14 +1104,14 @@ class GameplayRenderMixin:
             # 0. Painel compacto de Vitais no topo esquerdo (HP numérico + Overshield + Dash + Timer de Parry)
             if hasattr(self, "hud") and self.hud is not None and hasattr(self.hud, "desenhar_painel_vitais"):
                 arma_parry_hud = self._obter_arma_melee() if hasattr(self, "_obter_arma_melee") else None
-                self.hud.desenhar_painel_vitais(screen, self.jogador, visivel=hud_visivel, arma_melee=arma_parry_hud)
+                self.hud.desenhar_painel_vitais(screen, self.jogador, visivel=hud_visivel, arma_melee=arma_parry_hud, viewport=vp)
             if hasattr(self, "hud") and self.hud is not None:
                 if hasattr(self, "sistema_conquistas") and self.sistema_conquistas is not None and hasattr(self.hud, "desenhar_pins_conquistas"):
-                    self.hud.desenhar_pins_conquistas(screen, self.sistema_conquistas.obter_resumo_fixadas(), visivel=hud_visivel)
+                    self.hud.desenhar_pins_conquistas(screen, self.sistema_conquistas.obter_resumo_fixadas(), visivel=hud_visivel, viewport=vp)
                 if hasattr(self, "efeitos_combate") and self.efeitos_combate is not None and hasattr(self.hud, "desenhar_barra_ram_gc"):
                     efeito_gc = self.efeitos_combate.obter_efeito("garbage_collector")
                     if efeito_gc is not None:
-                        self.hud.desenhar_barra_ram_gc(screen, efeito_gc, visivel=hud_visivel)
+                        self.hud.desenhar_barra_ram_gc(screen, efeito_gc, visivel=hud_visivel, viewport=vp)
 
             # 1. Slots de inventário ([1]-[4] + [3B]) no Top-Left (16, 14, 54x54 lógico)
             slot_tam_l = 54
@@ -1086,7 +1155,7 @@ class GameplayRenderMixin:
                 pygame.draw.rect(screen, borda_cor, (sx, sy, slot_tam, slot_tam), width=borda_largura, border_radius=raio_slot)
 
                 # Badge de atalho monospace [1]..[4] no canto superior esquerdo
-                num_surf = fonte_slots.render(f"[{slot_num}]", True, cor_ciano if pistola_carregada else (cor_ouro if is_ativo else cor_muted))
+                num_surf = renderizar_texto_cacheado(fonte_slots, f"[{slot_num}]", cor_ciano if pistola_carregada else (cor_ouro if is_ativo else cor_muted))
                 screen.blit(num_surf, (sx + max(2, int(round(3 * s))), sy + max(1, int(round(2 * s)))))
 
                 # Ícone do slot
@@ -1155,9 +1224,9 @@ class GameplayRenderMixin:
                             pygame.draw.rect(screen, cor_borda_sutil, (px_p, pip_y, pip_w, pip_h), width=1, border_radius=1)
 
                 if texto_badge is not None:
-                    badge_surf = fonte_municao.render(texto_badge, True, cor_badge)
+                    badge_surf = renderizar_texto_cacheado(fonte_municao, texto_badge, cor_badge)
                     badge_rect = badge_surf.get_rect(right=sx + slot_tam - max(2, int(round(2 * s))), bottom=sy + slot_tam - max(1, int(round(s))))
-                    sombra_b = fonte_municao.render(texto_badge, True, (0, 0, 0))
+                    sombra_b = renderizar_texto_cacheado(fonte_municao, texto_badge, (0, 0, 0))
                     sh_o = max(1, int(round(s)))
                     screen.blit(sombra_b, (badge_rect.x + sh_o, badge_rect.y + sh_o))
                     screen.blit(badge_surf, badge_rect)
@@ -1169,7 +1238,7 @@ class GameplayRenderMixin:
                 pygame.draw.rect(screen, (28, 16, 44), (sx3b, sy3b, slot_tam, slot_tam), border_radius=raio_slot)
                 pygame.draw.rect(screen, cor_roxo, (sx3b, sy3b, slot_tam, slot_tam), width=max(1, int(round(s))), border_radius=raio_slot)
 
-                num_surf = fonte_slots.render(t("ui_geral", "hud_slot_3b"), True, (216, 180, 254))
+                num_surf = renderizar_texto_cacheado(fonte_slots, t("ui_geral", "hud_slot_3b"), (216, 180, 254))
                 screen.blit(num_surf, (sx3b + max(2, int(round(3 * s))), sy3b + max(1, int(round(2 * s)))))
 
                 if getattr(self.jogador, "arma_especial_secundaria", None) is not None:
@@ -1182,9 +1251,9 @@ class GameplayRenderMixin:
                     mun = getattr(self.jogador.arma_especial_secundaria, "municao_atual", 0)
                     texto_badge = str(mun)
                     cor_badge = cor_ouro if mun > 5 else cor_carmesim
-                    badge_surf = fonte_municao.render(texto_badge, True, cor_badge)
+                    badge_surf = renderizar_texto_cacheado(fonte_municao, texto_badge, cor_badge)
                     badge_rect = badge_surf.get_rect(right=sx3b + slot_tam - max(2, int(round(2 * s))), bottom=sy3b + slot_tam - max(1, int(round(s))))
-                    sombra_b = fonte_municao.render(texto_badge, True, (0, 0, 0))
+                    sombra_b = renderizar_texto_cacheado(fonte_municao, texto_badge, (0, 0, 0))
                     sh_o = max(1, int(round(s)))
                     screen.blit(sombra_b, (badge_rect.x + sh_o, badge_rect.y + sh_o))
                     screen.blit(badge_surf, badge_rect)
@@ -1213,20 +1282,20 @@ class GameplayRenderMixin:
             pulso_intro = float(getattr(self, "pulso_assault_intro_timer", 0.0))
             cor_borda_pill = cor_ouro if (pulso_intro > 0.0 and int(pulso_intro * 10) % 2 == 0) else cor_borda_sutil
 
-            abates_surf = self._obter_fonte("abates", s).render(texto_abates, True, cor_ouro)
-            pontos_surf = self._obter_fonte("abates", s).render(texto_pontos, True, (226, 232, 240))
+            abates_surf = renderizar_texto_cacheado(self._obter_fonte("abates", s), texto_abates, cor_ouro)
+            pontos_surf = renderizar_texto_cacheado(self._obter_fonte("abates", s), texto_pontos, (226, 232, 240))
 
             if not mostrar_relogio_duplo:
                 pill_w = px_s(340)
                 pill_x = centro_tela_x - pill_w // 2
                 if self._hud_stats_pill_surf is None or self._hud_stats_pill_surf.get_size() != (pill_w, pill_h):
-                    self._hud_stats_pill_surf = pygame.Surface((pill_w, pill_h), pygame.SRCALPHA)
+                    self._hud_stats_pill_surf = _criar_surf_alpha((pill_w, pill_h))
                     pygame.draw.rect(self._hud_stats_pill_surf, (11, 14, 23, 220), (0, 0, pill_w, pill_h), border_radius=raio_pill)
                 screen.blit(self._hud_stats_pill_surf, (pill_x, pill_y))
                 pygame.draw.rect(screen, cor_borda_pill, (pill_x, pill_y, pill_w, pill_h), width=max(1, int(round(s))), border_radius=raio_pill)
 
                 cy_pill = pill_y + pill_h // 2
-                tempo_surf = self._obter_fonte("tempo", s).render(texto_tempo, True, BRANCO)
+                tempo_surf = renderizar_texto_cacheado(self._obter_fonte("tempo", s), texto_tempo, BRANCO)
                 screen.blit(tempo_surf, tempo_surf.get_rect(left=pill_x + max(6, int(round(14 * s))), centery=cy_pill))
                 screen.blit(abates_surf, abates_surf.get_rect(centerx=centro_tela_x + int(round(4 * s)), centery=cy_pill))
                 screen.blit(pontos_surf, pontos_surf.get_rect(right=pill_x + pill_w - max(6, int(round(12 * s))), centery=cy_pill))
@@ -1243,17 +1312,17 @@ class GameplayRenderMixin:
 
                 fonte_lbl_hud = self._obter_fonte("slots", s)
                 fonte_tempo_hud = self._obter_fonte("tempo", s)
-                badge_surf = fonte_lbl_hud.render(t("ui_geral", "hud_vel_badge", pct=pct_vel), True, cor_txt_badge)
+                badge_surf = renderizar_texto_cacheado(fonte_lbl_hud, t("ui_geral", "hud_vel_badge", pct=pct_vel), cor_txt_badge)
                 badge_pad = max(4, int(round(5 * s)))
                 badge_w = badge_surf.get_width() + 2 * badge_pad
                 badge_h = max(12, pill_h - max(4, int(round(4 * s))))
 
                 min_r = int(tempo_real_val // 60)
                 seg_r = int(tempo_real_val % 60)
-                lbl_jogo_surf = fonte_lbl_hud.render(t("ui_geral", "hud_tempo_jogo_lbl"), True, (148, 163, 184))
-                val_jogo_surf = fonte_tempo_hud.render(texto_tempo, True, BRANCO)
-                lbl_real_surf = fonte_lbl_hud.render(t("ui_geral", "hud_tempo_real_lbl"), True, (148, 163, 184))
-                val_real_surf = fonte_tempo_hud.render(f"{min_r:02d}:{seg_r:02d}", True, (34, 211, 238))
+                lbl_jogo_surf = renderizar_texto_cacheado(fonte_lbl_hud, t("ui_geral", "hud_tempo_jogo_lbl"), (148, 163, 184))
+                val_jogo_surf = renderizar_texto_cacheado(fonte_tempo_hud, texto_tempo, BRANCO)
+                lbl_real_surf = renderizar_texto_cacheado(fonte_lbl_hud, t("ui_geral", "hud_tempo_real_lbl"), (148, 163, 184))
+                val_real_surf = renderizar_texto_cacheado(fonte_tempo_hud, f"{min_r:02d}:{seg_r:02d}", (34, 211, 238))
 
                 pad_x = max(8, int(round(12 * s)))
                 gap = max(6, int(round(9 * s)))
@@ -1268,7 +1337,7 @@ class GameplayRenderMixin:
                 pill_x = centro_tela_x - pill_w // 2
 
                 if self._hud_stats_pill_surf is None or self._hud_stats_pill_surf.get_size() != (pill_w, pill_h):
-                    self._hud_stats_pill_surf = pygame.Surface((pill_w, pill_h), pygame.SRCALPHA)
+                    self._hud_stats_pill_surf = _criar_surf_alpha((pill_w, pill_h))
                     pygame.draw.rect(self._hud_stats_pill_surf, (11, 14, 23, 220), (0, 0, pill_w, pill_h), border_radius=raio_pill)
                 screen.blit(self._hud_stats_pill_surf, (pill_x, pill_y))
                 pygame.draw.rect(screen, cor_borda_pill, (pill_x, pill_y, pill_w, pill_h), width=max(1, int(round(s))), border_radius=raio_pill)
@@ -1299,29 +1368,29 @@ class GameplayRenderMixin:
 
             # 3. Barra compacta de Progresso de XP (Top-Center: y=30..41 lógico, 420x11 px)
             if hasattr(self, "hud") and self.hud is not None:
-                self.hud.desenhar_barra_xp(screen, self.jogador.sistema_xp)
+                self.hud.desenhar_barra_xp(screen, self.jogador.sistema_xp, viewport=vp)
 
             # 4. Barra compacta de Mini-Boss / Chefe Final (Top-Center: y=45..63 lógico, 480x18 px com timer 60s inline)
             if hasattr(self, "hud") and self.hud is not None:
                 boss_ativo = self.chefe_final if (self.chefe_final is not None and self.chefe_final.vivo) else next((e for e in self.inimigos if getattr(e, "is_elite", False) and e.vivo), None)
                 if boss_ativo is not None:
-                    self.hud.desenhar_barra_boss(screen, boss_ativo, visivel=hud_visivel)
+                    self.hud.desenhar_barra_boss(screen, boss_ativo, visivel=hud_visivel, viewport=vp)
 
             # 5. Indicadores visuais de Buffs Ativos na Tela (preservados da v1, escalados em DPI nativo)
-            self._desenhar_buffs_ativos(screen)
+            self._desenhar_buffs_ativos(screen, viewport=vp)
 
             # 6. FPS (Top-Right) em ciano monospace sob hud_visivel
             fps_val = int(self.janela.get_fps())
             fonte_fps = self._obter_fonte("fps", s)
-            fps_surf = fonte_fps.render(t("ui_geral", "hud_fps", fps=fps_val), True, cor_ciano)
+            fps_surf = renderizar_texto_cacheado(fonte_fps, t("ui_geral", "hud_fps", fps=fps_val), cor_ciano)
             fps_rect = fps_surf.get_rect(right=px_x(LARGURA_TELA - 56), centery=px_y(32))
             screen.blit(fps_surf, fps_rect)
 
         # 4.5. Banner de Grace Period do Chefe Final
-        self._desenhar_banner_grace_period(screen)
+        self._desenhar_banner_grace_period(screen, viewport=vp)
 
         # 5. Toasts de Coleta Flutuantes
-        self._desenhar_toasts(screen)
+        self._desenhar_toasts(screen, viewport=vp)
 
         # 6. Botão de Configurações e engrenagem [C] - sempre visível mesmo com hud="desligado"
         gear_x = px_x(LARGURA_TELA - 48)
@@ -1333,7 +1402,7 @@ class GameplayRenderMixin:
         else:
             pygame.draw.rect(screen, (45, 55, 75), (gear_x, gear_y, gear_dim, gear_dim), border_radius=max(2, int(round(4 * s))))
             fonte_fps = self._obter_fonte("fps", s)
-            gear_surf = fonte_fps.render(t("ui_geral", "hud_btn_configs"), True, DOURADO)
+            gear_surf = renderizar_texto_cacheado(fonte_fps, t("ui_geral", "hud_btn_configs"), DOURADO)
             gear_rect = gear_surf.get_rect(centerx=gear_x + gear_dim // 2, centery=gear_y + gear_dim // 2)
             screen.blit(gear_surf, gear_rect)
 
@@ -1358,7 +1427,10 @@ class GameplayRenderMixin:
             escala_mira = 1.0
         escala_mira = max(0.75, min(2.0, escala_mira))
 
-        driver_dummy = os.environ.get("SDL_VIDEODRIVER", "").strip().lower() == "dummy"
+        driver_dummy = getattr(self, "_is_dummy_driver_cached", None)
+        if driver_dummy is None:
+            driver_dummy = os.environ.get("SDL_VIDEODRIVER", "").strip().lower() == "dummy"
+            self._is_dummy_driver_cached = driver_dummy
         usar_cursor_hw = (
             em_combate_ativo
             and self.jogador.vivo
@@ -1389,7 +1461,9 @@ class GameplayRenderMixin:
                     pygame.mouse.set_cursor(self._cursor_hw_obj)
                     self._cursor_hw_key_aplicada = chave_hc
                 self._cursor_hw_ativo = True
-                pygame.mouse.set_visible(True)
+                if getattr(self, "_ultimo_mouse_visivel", None) is not True:
+                    pygame.mouse.set_visible(True)
+                    self._ultimo_mouse_visivel = True
                 cursor_hw_aplicado = True
             except Exception:
                 cursor_hw_aplicado = False
@@ -1402,7 +1476,10 @@ class GameplayRenderMixin:
                     pass
                 self._cursor_hw_ativo = False
             if pygame.display.get_init():
-                pygame.mouse.set_visible(not (em_combate_ativo and self.jogador.vivo))
+                vis_alvo = not (em_combate_ativo and self.jogador.vivo)
+                if getattr(self, "_ultimo_mouse_visivel", None) is not vis_alvo:
+                    pygame.mouse.set_visible(vis_alvo)
+                    self._ultimo_mouse_visivel = vis_alvo
 
         if em_combate_ativo and self.jogador.vivo and not cursor_hw_aplicado and not mira_oculta:
             if val_kb == "uma_mao":
@@ -1434,16 +1511,16 @@ class GameplayRenderMixin:
                 cache_mira[chave_hc] = mira_img
             screen.blit(mira_img, (mira_tx - cw // 2, mira_ty - cw // 2))
 
-    def _desenhar_banner_grace_period(self, screen):
+    def _desenhar_banner_grace_period(self, screen, viewport: tuple | None = None):
         """Renderiza o banner centralizado com a contagem regressiva de 10s antes do Chefe Final em DPI nativo."""
         if not self.boss_grace_period_ativo or self.boss_cutscene_ativa:
             return
 
-        ox, oy, vw, _vh, s = self._obter_viewport_nativo(screen)
+        ox, oy, vw, _vh, s = viewport if viewport is not None else self._obter_viewport_nativo(screen)
         fonte = self._obter_fonte("grace_banner", s)
         linhas = self.obter_texto_boss_grace_period().split("\n")
-        superficies = [fonte.render(linha, True, DOURADO if idx == 0 else BRANCO) for idx, linha in enumerate(linhas)]
-        sombras = [fonte.render(linha, True, (10, 5, 20)) for linha in linhas]
+        superficies = [renderizar_texto_cacheado(fonte, linha, DOURADO if idx == 0 else BRANCO) for idx, linha in enumerate(linhas)]
+        sombras = [renderizar_texto_cacheado(fonte, linha, (10, 5, 20)) for linha in linhas]
 
         largura_max = max(sf.get_width() for sf in superficies)
         altura_linha = max(sf.get_height() for sf in superficies)
@@ -1475,19 +1552,24 @@ class GameplayRenderMixin:
             screen.blit(surf, rect_surf)
             cur_y += altura_linha + espaco_linhas
 
-    def _desenhar_toasts(self, screen):
+    def _desenhar_toasts(self, screen, viewport: tuple | None = None):
         """Renderiza toasts de coleta flutuantes com clamp horizontal dentro da viewport nativa."""
-        ox, oy, vw, _vh, s = self._obter_viewport_nativo(screen)
+        ox, oy, vw, _vh, s = viewport if viewport is not None else self._obter_viewport_nativo(screen)
         fonte_toast = self._obter_fonte("toast", s)
         margem = max(8, int(round(12 * s)))
         off_sh = max(1, int(round(s)))
-        for t in self.toasts_coleta:
-            tx_tela = ox + self.camera.transform_x(t["x"]) * s
-            ty_tela = oy + self.camera.transform_y(t["y"]) * s
-            alpha = int(clamp((t["tempo"] / max(0.01, t["tempo_max"])) * 255, 0, 255))
+        scale_key = round(s, 4)
+        for toast in self.toasts_coleta:
+            tx_tela = ox + self.camera.transform_x(toast["x"]) * s
+            ty_tela = oy + self.camera.transform_y(toast["y"]) * s
+            alpha = int(clamp((toast["tempo"] / max(0.01, toast["tempo_max"])) * 255, 0, 255))
 
-            txt_surf = fonte_toast.render(t["texto"], True, t["cor"])
-            txt_sombra = fonte_toast.render(t["texto"], True, (0, 0, 0))
+            if toast.get("_surf") is None or toast.get("_surf_scale") != scale_key:
+                toast["_surf"] = fonte_toast.render(toast["texto"], True, toast["cor"])
+                toast["_sombra"] = fonte_toast.render(toast["texto"], True, (0, 0, 0))
+                toast["_surf_scale"] = scale_key
+            txt_surf = toast["_surf"]
+            txt_sombra = toast["_sombra"]
             txt_surf.set_alpha(alpha)
             txt_sombra.set_alpha(alpha)
 
@@ -1502,7 +1584,7 @@ class GameplayRenderMixin:
             screen.blit(txt_sombra, (rect.x + off_sh, rect.y + off_sh))
             screen.blit(txt_surf, rect)
 
-    def _desenhar_buffs_ativos(self, screen):
+    def _desenhar_buffs_ativos(self, screen, viewport: tuple | None = None):
         """Renderiza badges e indicadores com timers de todos os buffs ativos abaixo do inventário (DPI nativo)."""
         if not hasattr(self.jogador, "obter_buffs_ativos"):
             return
@@ -1511,7 +1593,7 @@ class GameplayRenderMixin:
         if not buffs:
             return
 
-        ox, oy, _vw, _vh, s = self._obter_viewport_nativo(screen)
+        ox, oy, _vw, _vh, s = viewport if viewport is not None else self._obter_viewport_nativo(screen)
         fonte_buff = self._obter_fonte("buff", s)
         fonte_timer = self._obter_fonte("timer", s)
 
@@ -1541,13 +1623,13 @@ class GameplayRenderMixin:
                     pygame.draw.rect(screen, cor_borda, (start_x + pad_b, start_y + badge_h - pad_b, bar_w, max(1, int(round(s)))))
 
             # Texto do nome do buff
-            nome_surf = fonte_buff.render(b["nome"], True, cor_borda)
+            nome_surf = renderizar_texto_cacheado(fonte_buff, b["nome"], cor_borda)
             screen.blit(nome_surf, (start_x + max(3, int(round(4 * s))), start_y + max(1, int(round(2 * s)))))
 
             # Texto do timer
             if timer_val < 900.0:
                 timer_str = f"{timer_val:.1f}s"
-                timer_surf = fonte_timer.render(timer_str, True, BRANCO)
+                timer_surf = renderizar_texto_cacheado(fonte_timer, timer_str, BRANCO)
                 t_rect = timer_surf.get_rect(right=start_x + badge_w - max(3, int(round(4 * s))), centery=start_y + badge_h // 2 - max(1, int(round(s))))
                 screen.blit(timer_surf, t_rect)
 
