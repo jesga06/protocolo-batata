@@ -1,3 +1,4 @@
+from collections import OrderedDict
 import math
 import pygame
 from src.entidades.inimigo_base import InimigoBase
@@ -24,7 +25,7 @@ class InimigoBlindado(InimigoBase):
     - O Mini-Boss (elite) regenera a placa após 10s sem receber novo ataque frontal que a quebraria.
     """
 
-    _rot_cache: dict[tuple, pygame.Surface] = {}
+    _rot_cache: OrderedDict[tuple, pygame.Surface] = OrderedDict()
     _elite_placa_cache: dict[tuple, pygame.Surface] = {}
 
     def __init__(
@@ -245,20 +246,21 @@ class InimigoBlindado(InimigoBase):
     def _obter_sprite_rotacionado(
         cls, base_surf: pygame.Surface, ang_graus: float, flash: bool
     ) -> pygame.Surface:
-        ang_q = round(float(ang_graus) / 3.0) * 3.0
+        ang_q = (int(round(float(ang_graus) / 3.0)) * 3) % 360
         chave = (id(base_surf), ang_q, bool(flash))
         cached = cls._rot_cache.get(chave)
         if cached is not None:
+            cls._rot_cache.move_to_end(chave)
             return cached
-        if len(cls._rot_cache) >= 512:
-            cls._rot_cache.clear()
         surf = base_surf
         if flash:
             surf = surf.copy()
             surf.fill((255, 200, 200, 200), special_flags=pygame.BLEND_ADD)
-        if abs(ang_q) > 0.5:
-            surf = pygame.transform.rotate(surf, ang_q)
+        if ang_q != 0:
+            surf = pygame.transform.rotate(surf, float(ang_q))
         cls._rot_cache[chave] = surf
+        if len(cls._rot_cache) > 512:
+            cls._rot_cache.popitem(last=False)
         return surf
 
     def desenhar(self, janela, camera=None):

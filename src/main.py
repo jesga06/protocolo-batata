@@ -97,6 +97,9 @@ def main(limite_frames: int | None = None):
     """
     janela = inicializar_jogo()
     frame_count = 0
+    _ultima_cena_executada = None
+    _ultima_cena_fallback = None
+    _cfg_fallback = None
 
     while True:
         # 1. Processa eventos do sistema e atalhos globais no topo do loop
@@ -114,18 +117,24 @@ def main(limite_frames: int | None = None):
         elif cena_atual and hasattr(cena_atual, "config_sistema") and cena_atual.config_sistema:
             fps_alvo = _parse_fps_alvo(cena_atual.config_sistema.obter_valor("fps_cap"))
         else:
-            # Fallback para cenas como TutorialScene que podem não instanciar seu próprio gerenciador
+            # Fallback para cenas sem gerenciador próprio (cacheado por troca de cena)
             try:
-                from src.sistemas.config_sistema import GerenciadorConfiguracoes
-                from src.utils.constantes import SAVE_FILE_PATH
-                cfg = GerenciadorConfiguracoes()
-                cfg.carregar_arquivo(SAVE_FILE_PATH)
-                fps_alvo = _parse_fps_alvo(cfg.obter_valor("fps_cap"))
+                if cena_atual is not _ultima_cena_fallback or _cfg_fallback is None:
+                    from src.sistemas.config_sistema import GerenciadorConfiguracoes
+                    from src.utils.constantes import SAVE_FILE_PATH
+                    _cfg_fallback = GerenciadorConfiguracoes()
+                    _cfg_fallback.carregar_arquivo(SAVE_FILE_PATH)
+                    _ultima_cena_fallback = cena_atual
+                fps_alvo = _parse_fps_alvo(_cfg_fallback.obter_valor("fps_cap"))
             except Exception:
                 fps_alvo = FPS_PADRAO
 
         # 4. Atualiza a tela virtual e apresenta na tela real com letterbox e sincronização de clock
-        janela.update(fps_alvo=fps_alvo)
+        limpar_tela = (cena_atual is not _ultima_cena_executada) or (
+            not getattr(cena_atual, "preenche_viewport_completo", False)
+        )
+        _ultima_cena_executada = cena_atual
+        janela.update(fps_alvo=fps_alvo, limpar_tela=limpar_tela)
 
         frame_count += 1
         if limite_frames is not None and frame_count >= limite_frames:

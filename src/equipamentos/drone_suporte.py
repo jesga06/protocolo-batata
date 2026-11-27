@@ -3,8 +3,8 @@ Drone de Suporte — Protocolo: Batata
 Equipamento de Slot 4: concede +15% de velocidade de movimento ao jogador e atração magnética de drops em um raio de 150px.
 """
 
+import math
 from src.equipamentos.drone_base import DroneBase
-from src.utils.math_utils import distancia
 from src.utils.traducao import t
 
 
@@ -51,6 +51,7 @@ class DroneSuporte(DroneBase):
         if jogador is not None and drops:
             j_cx = jogador.x + getattr(jogador, "largura", 32) / 2.0
             j_cy = jogador.y + getattr(jogador, "altura", 32) / 2.0
+            raio_sq = raio_efetivo * raio_efetivo
 
             for drop in drops:
                 if not getattr(drop, "ativo", True) or getattr(drop, "coletado", False):
@@ -60,12 +61,15 @@ class DroneSuporte(DroneBase):
 
                 d_cx = drop.x + getattr(drop, "largura", 42) / 2.0
                 d_cy = drop.y + getattr(drop, "altura", 42) / 2.0
-                dist = distancia(j_cx, j_cy, d_cx, d_cy)
+                dx_d = j_cx - d_cx
+                dy_d = j_cy - d_cy
+                dist_sq = dx_d * dx_d + dy_d * dy_d
 
-                if dist <= raio_efetivo and dist > 0.1:
+                if dist_sq <= raio_sq and dist_sq > 0.01:
+                    dist = math.sqrt(dist_sq)
                     # Move o drop em direção ao centro do jogador sem ultrapassá-lo (evita overshoot)
-                    dx = (j_cx - d_cx) / dist
-                    dy = (j_cy - d_cy) / dist
+                    dx = dx_d / dist
+                    dy = dy_d / dist
                     passo = min(self.velocidade_magnetica * dt, dist)
                     drop.x += dx * passo
                     drop.y += dy * passo
@@ -76,11 +80,14 @@ class DroneSuporte(DroneBase):
             if inimigos and jogador is not None:
                 j_cx = jogador.x + getattr(jogador, "largura", 32) / 2.0
                 j_cy = jogador.y + getattr(jogador, "altura", 32) / 2.0
+                limite_estase_sq = 320.0 * 320.0
                 for inim in inimigos:
                     if getattr(inim, "vivo", True):
                         i_cx = inim.x + getattr(inim, "largura", 28) / 2.0
                         i_cy = inim.y + getattr(inim, "altura", 28) / 2.0
-                        if distancia(j_cx, j_cy, i_cx, i_cy) <= 320.0:
+                        dx_i = i_cx - j_cx
+                        dy_i = i_cy - j_cy
+                        if dx_i * dx_i + dy_i * dy_i <= limite_estase_sq:
                             self.timer_estase = 0.0
                             self.zonas_estase_pendentes.append({
                                 "x": inim.x + getattr(inim, "largura", 28) / 2.0,
