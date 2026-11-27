@@ -350,6 +350,7 @@ class SistemaDrops:
     ):
         """Atualiza timers de todos os drops e remove expirados."""
         self.cooldown_caixa_atual = max(0.0, self.cooldown_caixa_atual - dt)
+        algum_removido = False
         for drop in self.drops:
             drop.update(
                 dt,
@@ -357,8 +358,11 @@ class SistemaDrops:
                 dt_despawn=dt_despawn,
                 dt_pickup=dt_pickup,
             )
+            if not drop.ativo or drop.coletado:
+                algum_removido = True
 
-        self.drops = [d for d in self.drops if d.ativo and not d.coletado]
+        if algum_removido:
+            self.drops = [d for d in self.drops if d.ativo and not d.coletado]
 
     def coletar_jogador(
         self,
@@ -508,7 +512,49 @@ class SistemaDrops:
         return coletados
 
     def desenhar(self, janela, camera=None, pausar_despawn: bool = False):
-        """Renderiza todos os drops ativos."""
+        """Renderiza todos os drops ativos usando blits em lote para drops simples."""
+        if not self.drops:
+            return
+        screen = getattr(janela, "screen", janela)
+        if getattr(janela, "low_graphics", False) or not hasattr(screen, "blits"):
+            for drop in self.drops:
+                drop.desenhar(janela, camera, pausar_despawn=pausar_despawn)
+            return
+
+        cam_x = camera.x if camera else 0.0
+        cam_y = camera.y if camera else 0.0
+        largura_tela = getattr(janela, "largura", 1280)
+        altura_tela = getattr(janela, "altura", 720)
+        margem = 64
+        batch = []
+        especiais = []
+
         for drop in self.drops:
+            if not drop.ativo or drop.coletado:
+                continue
+            if not pausar_despawn and drop.tempo_restante < 4.0:
+                if int(drop.tempo_decorrido * 8) % 2 == 0:
+                    continue
+            if drop.rotulo or "desenhar" in drop.__dict__:
+                especiais.append(drop)
+                continue
+            draw_x = drop.x - cam_x
+            draw_y = drop.y - cam_y
+            if draw_x < -margem or draw_x > largura_tela + margem or draw_y < -margem or draw_y > altura_tela + margem:
+                continue
+            pulso = int(math.sin(drop.tempo_decorrido * 5.0) * 2.0)
+            lw = max(8, drop.largura + pulso)
+            lh = max(8, drop.altura + pulso)
+            sprite = drop._obter_sprite(drop.tipo, lw, lh)
+            if sprite is not None:
+                cx = int(draw_x + drop.largura / 2.0)
+                cy = int(draw_y + drop.altura / 2.0)
+                batch.append((sprite, (cx - lw // 2, cy - lh // 2)))
+            else:
+                especiais.append(drop)
+
+        if batch:
+            screen.blits(batch, doreturn=0)
+        for drop in especiais:
             drop.desenhar(janela, camera, pausar_despawn=pausar_despawn)
 

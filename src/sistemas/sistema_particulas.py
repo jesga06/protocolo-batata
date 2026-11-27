@@ -13,6 +13,11 @@ import pygame
 
 class Particula:
     """Representa uma partícula individual em coordenadas de mundo."""
+    __slots__ = (
+        "x", "y", "vx", "vy", "vida_max", "vida",
+        "tamanho_inicial", "tamanho_final", "cor", "decaimento_vel",
+    )
+
     def __init__(
         self,
         x: float,
@@ -59,6 +64,8 @@ class Particula:
 
 class OndaChoque:
     """Representa um anel expansivo de onda de choque."""
+    __slots__ = ("x", "y", "raio_max", "vida_max", "vida", "cor")
+
     def __init__(
         self,
         x: float,
@@ -91,6 +98,8 @@ class OndaChoque:
 
 class TextoDano:
     """Representa um número ou callout flutuante no espaço do mundo."""
+    __slots__ = ("x", "y", "vx", "vy", "dano", "critico", "vida_max", "vida", "texto", "cor", "_surf")
+
     def __init__(
         self,
         x: float,
@@ -130,6 +139,8 @@ class TextoDano:
 
 class CapsulaChao:
     """Representa uma cápsula de latão ejetada no chão que gira e some em 1.5s."""
+    __slots__ = ("x", "y", "vx", "vy", "angulo", "vel_ang", "vida_max", "vida", "cor")
+
     def __init__(self, x: float, y: float, dir_x: float = 1.0, dir_y: float = 0.0, vida_max: float = 1.5):
         self.x = float(x)
         self.y = float(y)
@@ -165,6 +176,8 @@ class CapsulaChao:
 
 class MarcaQueimadura:
     """Representa uma marca circular escura de queimadura de explosão no chão (5.0s)."""
+    __slots__ = ("x", "y", "raio", "vida_max", "vida")
+
     def __init__(self, x: float, y: float, raio: float = 40.0, vida_max: float = 5.0):
         self.x = float(x)
         self.y = float(y)
@@ -186,6 +199,8 @@ class MarcaQueimadura:
 
 class ArcoParry:
     """Representa um arco luminoso dourado de 120° emitido ao executar parry."""
+    __slots__ = ("x", "y", "angulo", "raio", "arco_graus", "vida_max", "vida", "cor")
+
     def __init__(
         self,
         x: float,
@@ -240,6 +255,14 @@ class SistemaParticulas:
         self._acum_jato_chamas: float = 0.0
         self._surfs_onda_cache: dict[int, pygame.Surface] = {}
         self._surfs_marca_cache: dict[int, pygame.Surface] = {}
+        self._onda_scratch_surf: pygame.Surface | None = None
+        if SistemaParticulas._fonte_dano is None:
+            try:
+                if pygame.font.get_init():
+                    from src.utils.fontes import carregar_fonte_sans
+                    SistemaParticulas._fonte_dano = carregar_fonte_sans(16, bold=True)
+            except Exception:
+                pass
 
     def limpar(self):
         """Descarta todas as partículas, ondas, textos, arcos e persistências de chão ativos."""
@@ -533,29 +556,80 @@ class SistemaParticulas:
         Atualiza física e tempo de vida de partículas, ondas, textos,
         arcos de parry e elementos persistentes no chão (cápsulas e marcas).
         """
-        for p in self.particulas:
-            p.update(dt)
-        self.particulas = [p for p in self.particulas if p.viva]
+        dt60 = dt * 60.0
+        if self.particulas:
+            dec_cache: dict[float, float] = {}
+            morreu = False
+            for p in self.particulas:
+                p.vida -= dt
+                p.x += p.vx * dt
+                p.y += p.vy * dt
+                dec = p.decaimento_vel
+                fator = dec_cache.get(dec)
+                if fator is None:
+                    fator = dec ** dt60
+                    dec_cache[dec] = fator
+                p.vx *= fator
+                p.vy *= fator
+                if p.vida <= 0.0:
+                    morreu = True
+            if morreu:
+                self.particulas = [p for p in self.particulas if p.vida > 0.0]
 
-        for oc in self.ondas_choque:
-            oc.update(dt)
-        self.ondas_choque = [oc for oc in self.ondas_choque if oc.viva]
+        if self.ondas_choque:
+            morreu_oc = False
+            for oc in self.ondas_choque:
+                oc.vida -= dt
+                if oc.vida <= 0.0:
+                    morreu_oc = True
+            if morreu_oc:
+                self.ondas_choque = [oc for oc in self.ondas_choque if oc.vida > 0.0]
 
-        for td in self.textos_dano:
-            td.update(dt)
-        self.textos_dano = [td for td in self.textos_dano if td.viva]
+        if self.textos_dano:
+            morreu_td = False
+            for td in self.textos_dano:
+                td.vida -= dt
+                td.x += td.vx * dt
+                td.y += td.vy * dt
+                td.vy += 60.0 * dt
+                if td.vida <= 0.0:
+                    morreu_td = True
+            if morreu_td:
+                self.textos_dano = [td for td in self.textos_dano if td.vida > 0.0]
 
-        for ap in self.arcos_parry:
-            ap.update(dt)
-        self.arcos_parry = [ap for ap in self.arcos_parry if ap.viva]
+        if self.arcos_parry:
+            morreu_ap = False
+            for ap in self.arcos_parry:
+                ap.vida -= dt
+                if ap.vida <= 0.0:
+                    morreu_ap = True
+            if morreu_ap:
+                self.arcos_parry = [ap for ap in self.arcos_parry if ap.vida > 0.0]
 
-        for cap in self.capsulas:
-            cap.update(dt)
-        self.capsulas = [cap for cap in self.capsulas if cap.viva]
+        if self.capsulas:
+            fator_atrito = 0.84 ** dt60
+            morreu_cap = False
+            for cap in self.capsulas:
+                cap.vida -= dt
+                cap.x += cap.vx * dt
+                cap.y += cap.vy * dt
+                cap.vx *= fator_atrito
+                cap.vy *= fator_atrito
+                cap.angulo += cap.vel_ang * dt
+                cap.vel_ang *= fator_atrito
+                if cap.vida <= 0.0:
+                    morreu_cap = True
+            if morreu_cap:
+                self.capsulas = [cap for cap in self.capsulas if cap.vida > 0.0]
 
-        for mq in self.marcas_queimadura:
-            mq.update(dt)
-        self.marcas_queimadura = [mq for mq in self.marcas_queimadura if mq.viva]
+        if self.marcas_queimadura:
+            morreu_mq = False
+            for mq in self.marcas_queimadura:
+                mq.vida -= dt
+                if mq.vida <= 0.0:
+                    morreu_mq = True
+            if morreu_mq:
+                self.marcas_queimadura = [mq for mq in self.marcas_queimadura if mq.vida > 0.0]
 
     def update(self, dt: float):
         """Alias compatível para atualizar(dt)."""
@@ -590,16 +664,15 @@ class SistemaParticulas:
                 pygame.draw.circle(surf, (tom, tom, tom + 2), (int(sx), int(sy)), r_px)
             else:
                 dim = r_px * 2 + 4
+                c = dim // 2
                 try:
-                    surf_m = self._surfs_marca_cache.get(dim)
+                    surf_m = self._surfs_marca_cache.get(r_px)
                     if surf_m is None:
                         surf_m = pygame.Surface((dim, dim), pygame.SRCALPHA)
-                        self._surfs_marca_cache[dim] = surf_m
-                    else:
-                        surf_m.fill((0, 0, 0, 0))
-                    c = dim // 2
-                    pygame.draw.circle(surf_m, (18, 16, 20, alpha), (c, c), r_px)
-                    pygame.draw.circle(surf_m, (8, 7, 10, min(255, int(alpha * 1.2))), (c, c), max(1, int(r_px * 0.6)))
+                        pygame.draw.circle(surf_m, (18, 16, 20, 145), (c, c), r_px)
+                        pygame.draw.circle(surf_m, (8, 7, 10, 174), (c, c), max(1, int(r_px * 0.6)))
+                        self._surfs_marca_cache[r_px] = surf_m
+                    surf_m.set_alpha(int(fator_vida * 255))
                     surf.blit(surf_m, (int(sx - c), int(sy - c)))
                 except Exception:
                     pass
@@ -639,38 +712,46 @@ class SistemaParticulas:
         altura_janela = getattr(janela, "altura", getattr(screen, "get_height", lambda: 720)())
         is_low_graphics = self.low_graphics or getattr(janela, "low_graphics", False)
 
+        use_cam_xy = (
+            camera is not None
+            and isinstance(getattr(camera, "x", None), (int, float))
+            and isinstance(getattr(camera, "y", None), (int, float))
+        )
+        cam_x = camera.x if use_cam_xy else 0.0
+        cam_y = camera.y if use_cam_xy else 0.0
+
         # 1. Renderiza ondas de choque
         for oc in self.ondas_choque:
-            tx = camera.transform_x(oc.x) if camera else oc.x
-            ty = camera.transform_y(oc.y) if camera else oc.y
+            tx = (oc.x - cam_x) if use_cam_xy else (camera.transform_x(oc.x) if camera else oc.x)
+            ty = (oc.y - cam_y) if use_cam_xy else (camera.transform_y(oc.y) if camera else oc.y)
 
             if tx < -100 or tx > largura_janela + 100 or ty < -100 or ty > altura_janela + 100:
                 continue
 
-            raio = oc.obter_raio_atual()
+            prog_oc = 1.0 - (oc.vida / oc.vida_max)
+            raio = max(1.0, oc.raio_max * (prog_oc ** 0.5))
             if is_low_graphics:
-                # Desenha círculo simples diretamente sem alocação de Surface com alpha
-                largura_linha = max(1, int(2 * (1.0 - oc.progresso)))
+                largura_linha = max(1, int(2 * (1.0 - prog_oc)))
                 pygame.draw.circle(screen, oc.cor, (int(tx), int(ty)), int(raio), width=largura_linha)
             else:
-                alpha = int(max(0, 255 * (1.0 - oc.progresso)))
+                alpha = int(max(0, 255 * (1.0 - prog_oc)))
                 dim = int(raio * 2 + 10)
 
                 if dim > 0 and alpha > 5:
                     try:
-                        surf_oc = self._surfs_onda_cache.get(dim)
-                        if surf_oc is None:
-                            surf_oc = pygame.Surface((dim, dim), pygame.SRCALPHA)
-                            self._surfs_onda_cache[dim] = surf_oc
-                        else:
-                            surf_oc.fill((0, 0, 0, 0))
+                        scratch = self._onda_scratch_surf
+                        if scratch is None or scratch.get_width() < dim or scratch.get_height() < dim:
+                            novo_dim = max(dim, scratch.get_width() if scratch else 0, scratch.get_height() if scratch else 0)
+                            scratch = pygame.Surface((novo_dim, novo_dim), pygame.SRCALPHA)
+                            self._onda_scratch_surf = scratch
+                        scratch.fill((0, 0, 0, 0), rect=(0, 0, dim, dim))
 
                         cx = dim // 2
                         cy = dim // 2
                         cor_rgba = (oc.cor[0], oc.cor[1], oc.cor[2], alpha)
-                        largura_linha = max(1, int(3 * (1.0 - oc.progresso)))
-                        pygame.draw.circle(surf_oc, cor_rgba, (cx, cy), int(raio), width=largura_linha)
-                        screen.blit(surf_oc, (int(tx - cx), int(ty - cy)))
+                        largura_linha = max(1, int(3 * (1.0 - prog_oc)))
+                        pygame.draw.circle(scratch, cor_rgba, (cx, cy), int(raio), width=largura_linha)
+                        screen.blit(scratch, (int(tx - cx), int(ty - cy)), area=(0, 0, dim, dim))
                     except Exception:
                         pass
 
@@ -709,13 +790,14 @@ class SistemaParticulas:
 
         # 2. Renderiza partículas
         for p in self.particulas:
-            tx = camera.transform_x(p.x) if camera else p.x
-            ty = camera.transform_y(p.y) if camera else p.y
+            tx = (p.x - cam_x) if use_cam_xy else (camera.transform_x(p.x) if camera else p.x)
+            ty = (p.y - cam_y) if use_cam_xy else (camera.transform_y(p.y) if camera else p.y)
 
             if tx < -20 or tx > largura_janela + 20 or ty < -20 or ty > altura_janela + 20:
                 continue
 
-            tam = p.obter_tamanho_atual()
+            prog = 1.0 - (p.vida / p.vida_max)
+            tam = max(0.5, p.tamanho_inicial + (p.tamanho_final - p.tamanho_inicial) * prog)
             if tam > 0:
                 if is_low_graphics:
                     int_tam = max(1, int(tam))

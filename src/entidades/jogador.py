@@ -5,6 +5,7 @@ mira virtual, recebimento de dano, inventário de armas e renderização.
 """
 
 import os
+from collections import OrderedDict
 import math
 import pygame
 from src.utils.constantes import (
@@ -16,6 +17,7 @@ from src.utils.constantes import (
 )
 from src.utils.math_utils import normalizar_vetor, clamp
 from src.utils.traducao import t
+from src.equipamentos.drone_suporte import DroneSuporte
 
 
 class Jogador:
@@ -1082,7 +1084,6 @@ class Jogador:
             drones_vivos.append(d)
 
             # Aplica bônus cumulativo de velocidade de drones de suporte
-            from src.equipamentos.drone_suporte import DroneSuporte
             if isinstance(d, DroneSuporte):
                 mult_vel_suporte *= (1.0 + getattr(d, "bonus_velocidade", 0.15))
 
@@ -1104,7 +1105,6 @@ class Jogador:
             self.mult_vel_config = float(mult_vel_config)
 
         mult_vel_suporte = 1.0
-        from src.equipamentos.drone_suporte import DroneSuporte
         for d in self.drones:
             if getattr(d, "ativo", False) and getattr(d, "tempo_restante", 0.0) > 0.0 and getattr(d, "hp", 0) > 0:
                 if isinstance(d, DroneSuporte):
@@ -1169,7 +1169,7 @@ class Jogador:
             return surf
         return cls._arma_sprite_cache[chave]
 
-    _rot_sprite_cache: dict = {}
+    _rot_sprite_cache: OrderedDict = OrderedDict()
 
     @classmethod
     def _obter_sprite_transformado(
@@ -1180,20 +1180,21 @@ class Jogador:
         ang_graus: float = 0.0,
         flash_dano: bool = False,
     ) -> pygame.Surface:
-        ang_q = round(float(ang_graus) * 2.0) / 2.0
+        ang_q = int(round(float(ang_graus))) % 360
         chave = (id(surf), bool(flip_x), bool(flip_y), ang_q, bool(flash_dano))
         cached = cls._rot_sprite_cache.get(chave)
         if cached is not None:
+            cls._rot_sprite_cache.move_to_end(chave)
             return cached
-        if len(cls._rot_sprite_cache) >= 360:
-            cls._rot_sprite_cache.clear()
         s_out = pygame.transform.flip(surf, flip_x, flip_y) if (flip_x or flip_y) else surf
         if flash_dano:
             s_out = s_out.copy()
             s_out.fill((255, 90, 90, 0), special_flags=pygame.BLEND_RGBA_ADD)
-        if abs(ang_q) > 0.15:
-            s_out = pygame.transform.rotate(s_out, ang_q)
+        if ang_q != 0:
+            s_out = pygame.transform.rotate(s_out, float(ang_q))
         cls._rot_sprite_cache[chave] = s_out
+        if len(cls._rot_sprite_cache) > 1024:
+            cls._rot_sprite_cache.popitem(last=False)
         return s_out
 
     def desenhar(self, janela, camera=None):
