@@ -56,7 +56,7 @@ $env:SDL_VIDEODRIVER="dummy"; $env:SDL_AUDIODRIVER="dummy"; python -m unittest d
 - `src/` — código-fonte (`cenas/`, `entidades/`, `armas/`, `equipamentos/`, `sistemas/`, `ui/`, `utils/`).
 - `assets/` — sprites, sons, músicas e arquivos de texto em `assets/locales/`.
 - `data/` — arquivo de progresso local (`save.json`, gerado automaticamente e ignorado no Git).
-- `docs/` — GDD, catálogo de configurações e documentação técnica.
+- `docs/` — Game Design Document (GDD).
 - `tests/` — suíte de testes automatizados (`unittest`).
 
 ## Convenções básicas
