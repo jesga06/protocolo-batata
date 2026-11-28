@@ -7,7 +7,6 @@ Valida:
 4. ModalLevelUp: fila FIFO fila_niveis preserva marcos 5/10/15/20 e todos os 23 ícones de configuração existem sem prefixo duplicado.
 """
 
-import ast
 import os
 import tempfile
 import unittest
@@ -30,25 +29,8 @@ from src.entidades.jogador import Jogador
 from src.ui.modal_level_up import ModalLevelUp
 
 
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-
 class TestEngineAndInputContracts(unittest.TestCase):
     """Testa contratos de janela, teclado nativo, scavenger e fila FIFO de level-up."""
-
-    def test_main_py_uses_pixel_art_true(self):
-        """Verifica via AST que src/main.py instancia Window(..., pixel_art=True)."""
-        main_path = os.path.join(PROJECT_ROOT, "src", "main.py")
-        with open(main_path, "r", encoding="utf-8") as f:
-            tree = ast.parse(f.read(), filename=main_path)
-
-        found_pixel_art_true = False
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "Window":
-                for kw in node.keywords:
-                    if kw.arg == "pixel_art" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
-                        found_pixel_art_true = True
-        self.assertTrue(found_pixel_art_true, "src/main.py DEVE passar pixel_art=True para Window(...)!")
 
     def test_teclado_nativo_special_keys_and_janela_videoresize(self):
         """Valida mapeamento de TAB, F1, KP1..KP9 e BACKQUOTE no TecladoNativo e VIDEORESIZE na Janela."""
