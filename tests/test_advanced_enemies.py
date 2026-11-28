@@ -56,21 +56,28 @@ class TestInimigoRanged(unittest.TestCase):
 
     def test_standoff_distance_movement_behavior(self):
         """
-        Inimigo Ranged avança em direção ao jogador se distância > 280px.
-        Ao atingir <= 280px, cessa o avanço para manter distância.
+        Inimigo Ranged avança em direção ao jogador se distância > distancia_standoff.
+        Ao atingir <= distancia_standoff, cessa o avanço para manter distância.
         """
-        # Caso 1: Distância = 400px (> 280px) -> Avança
-        e = InimigoRanged(x=500.0, y=100.0, velocidade=80.0)
-        alvo = (100.0, 100.0 + e.altura / 2.0)
-        e.update(dt=0.5, pos_alvo=alvo)
-        # Avança 40px para a esquerda (500 -> 460)
-        self.assertAlmostEqual(e.x, 460.0)
+        e_far = InimigoRanged(x=0.0, y=100.0, velocidade=80.0)
+        self.assertGreater(e_far.distancia_standoff, 0.0)
+        alvo = (100.0, 100.0 + e_far.altura / 2.0)
 
-        # Caso 2: Distância = 250px (<= 280px) -> Não avança
-        e_close = InimigoRanged(x=350.0, y=100.0, velocidade=80.0)
+        # Caso 1: Distância = standoff + 120px (> standoff) -> Avança 40px para a esquerda
+        e_far.x = alvo[0] - e_far.largura / 2.0 + e_far.distancia_standoff + 120.0
+        x_inicial = e_far.x
+        e_far.update(dt=0.5, pos_alvo=alvo)
+        self.assertAlmostEqual(e_far.x, x_inicial - 40.0)
+
+        # Caso 2: Distância = 50% do standoff (<= standoff) -> Não avança
+        e_close = InimigoRanged(
+            x=alvo[0] - e_far.largura / 2.0 + e_far.distancia_standoff * 0.5,
+            y=100.0,
+            velocidade=80.0,
+        )
+        x_close_inicial = e_close.x
         e_close.update(dt=0.5, pos_alvo=alvo)
-        # Permanece em 350.0 (velocidade de avanço zerada no stand-off)
-        self.assertAlmostEqual(e_close.x, 350.0)
+        self.assertAlmostEqual(e_close.x, x_close_inicial)
 
     def test_periodic_projectile_shooting_in_range(self):
         """

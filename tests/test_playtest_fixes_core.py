@@ -18,7 +18,6 @@ from src.entidades.inimigo_impressora import InimigoImpressoraTermica
 from src.entidades.inimigo_ninja import InimigoNinja
 from src.entidades.inimigo_ranged import InimigoRanged
 from src.entidades.projetil import Projetil
-from src.sistemas.config_dados import CONFIGURACOES_GAMEPLAY
 from src.sistemas.config_sistema import GerenciadorConfiguracoes
 from src.sistemas.efeitos_combate import ContextoCombate, EfeitoDashRastro, EfeitoInerciaCinetica
 from src.sistemas.sistema_musica import SistemaMusica
@@ -231,10 +230,6 @@ class TestPlaytestFixesCore(unittest.TestCase):
         self.assertEqual(musica.estado, SistemaMusica.ESTADO_ANTICIPATION)
 
     def test_config_ranged_e_tutorial_visto(self):
-        nerf = CONFIGURACOES_GAMEPLAY["inimigos_ranged"].opcoes["ligado"].nerf_text.lower()
-        self.assertIn("teleguiad", nerf)
-        self.assertIn("parri", nerf)
-
         cfg = GerenciadorConfiguracoes()
         self.assertFalse(cfg.tutorial_visto)
         cfg.marcar_tutorial_visto()

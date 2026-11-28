@@ -1,6 +1,6 @@
 """
 Testes de Fronteira e Stress — Milestone 4: Scavenger 10-Second Delay Rule Boundaries
-SSOT: CONFIGURACOES.md, PROJECT.md, constantes.py, sistema_scavenger.py
+SSOT: constantes.py, sistema_scavenger.py
 Valida:
 1. Constante global DROP_TEMPO_SCAVENGER_ATIVAR == 10.0.
 2. ItemDrop(tempo_scavenger=10.0) rejeita elegibilidade para qualquer idade < 10.0s (0.0s, 5.0s, 9.99s, 9.999s).

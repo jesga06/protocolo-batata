@@ -35,7 +35,14 @@ class Mouse:
 
     def button_down(self, button):
         janela = Window.get_instance()
-        for evento in janela.eventos:
+        eventos = getattr(janela, "eventos", None)
+        if (
+            getattr(janela, "_eventos_processados_frame", False)
+            and eventos is getattr(janela, "_eventos_snap_ref", None)
+            and len(eventos) == getattr(janela, "_eventos_snap_len", -1)
+        ):
+            return button in janela._mouse_down_frame
+        for evento in (eventos or ()):
             if evento.type == pygame.MOUSEBUTTONDOWN and evento.button == button:
                 return True
         return False

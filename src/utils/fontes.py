@@ -6,11 +6,14 @@ Linux, Windows, macOS e Wine, com fallback seguro por match_font() caso
 algum arquivo esteja ausente.
 """
 
+from collections import OrderedDict
 import os
 import pygame
 from src.utils.constantes import ASSETS_DIR
 
 _FONT_CACHE: dict[tuple[str, int, bool, bool], pygame.font.Font] = {}
+_TEXT_CACHE: OrderedDict[tuple[pygame.font.Font, str, tuple[int, int, int]], pygame.Surface] = OrderedDict()
+_TEXT_CACHE_MAX = 512
 
 FONTS_DIR = os.path.join(ASSETS_DIR, "fonts")
 ARQUIVO_FONTE_SANS = os.path.join(FONTS_DIR, "OPPO_Sans_4.0.ttf")
@@ -22,8 +25,33 @@ _FAMILIAS_MONO = ("jetbrainsmononl", "jetbrainsmono", "firacode", "consolas", "d
 
 
 def limpar_cache_fontes() -> None:
-    """Limpa o cache em memória de fontes (útil para testes automatizados)."""
+    """Limpa o cache em memória de fontes e superfícies de texto (útil para testes automatizados)."""
     _FONT_CACHE.clear()
+    _TEXT_CACHE.clear()
+
+
+def renderizar_texto_cacheado(
+    fonte: pygame.font.Font,
+    texto: str,
+    cor: tuple[int, int, int] | tuple[int, int, int, int],
+) -> pygame.Surface:
+    """
+    Renderiza texto usando cache LRU compartilhado (512 entradas).
+    As superfícies retornadas são ESTRITAMENTE IMUTÁVEIS: chamadores NUNCA devem
+    invocar set_alpha() ou desenhar sobre a Surface retornada.
+    """
+    cor_rgb = (int(cor[0]), int(cor[1]), int(cor[2]))
+    texto_str = str(texto)
+    chave = (fonte, texto_str, cor_rgb)
+    cached = _TEXT_CACHE.get(chave)
+    if cached is not None:
+        _TEXT_CACHE.move_to_end(chave)
+        return cached
+    surf = fonte.render(texto_str, True, cor_rgb)
+    _TEXT_CACHE[chave] = surf
+    if len(_TEXT_CACHE) > _TEXT_CACHE_MAX:
+        _TEXT_CACHE.popitem(last=False)
+    return surf
 
 
 def _carregar_ttf(caminho: str, px_sz: int, bold: bool = False, italic: bool = False) -> pygame.font.Font | None:

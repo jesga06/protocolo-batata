@@ -1,7 +1,7 @@
 """
 Constantes Globais — Protocolo: Batata
 Single Source of Truth no código para dimensões, cores, valores baselines,
-caminhos de assets e catálogo de configurações (alinhado com CONFIGURACOES.md).
+caminhos de assets e catálogo de configurações.
 """
 
 import os

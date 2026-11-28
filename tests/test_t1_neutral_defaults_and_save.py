@@ -1,6 +1,5 @@
 """
 Testes Unitários — Milestone 1: Neutral Default State & Save/Fallback Enforcement (R1)
-SSOT: CONFIGURACOES.md, PROJECT.md, architecture_cache.md
 Valida:
 1. Todas as 20 configurações de gameplay em config_dados.py possuem modificadores vazios em seu valor padrão.
 2. GerenciadorConfiguracoes inicializado no estado padrão produz ModificadoresGameplay neutros (multiplicadores 1.0, booleans False).

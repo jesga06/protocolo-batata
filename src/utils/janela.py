@@ -145,9 +145,13 @@ class TecladoNativo:
                 return self.mapa[k]
             code = getattr(pygame, f"K_{k.lower()}", None)
             if code is not None:
+                self.mapa[ku] = code
+                self.mapa[k] = code
                 return code
             code = getattr(pygame, f"K_{ku}", None)
             if code is not None:
+                self.mapa[ku] = code
+                self.mapa[k] = code
                 return code
         return None
 
@@ -170,8 +174,14 @@ class TecladoNativo:
         if codigo is None:
             return False
         janela = self._get_janela()
-        eventos = getattr(janela, "eventos", []) or []
-        for evento in eventos:
+        eventos = getattr(janela, "eventos", None)
+        if (
+            getattr(janela, "_eventos_processados_frame", False)
+            and eventos is getattr(janela, "_eventos_snap_ref", None)
+            and len(eventos) == getattr(janela, "_eventos_snap_len", -1)
+        ):
+            return codigo in janela._keys_down_frame
+        for evento in (eventos or ()):
             if evento.type == KEYDOWN and evento.key == codigo:
                 return True
         return False
@@ -263,6 +273,13 @@ class Janela(metaclass=JanelaMeta):
 
         # Flag indicando se processar_eventos() foi invocado no frame atual
         self._eventos_processados_frame = False
+        self._display_generation = 0
+        self._forcar_limpeza_proximo_frame = False
+        self._eventos_snap_ref = None
+        self._eventos_snap_len = -1
+        self._keys_down_frame: set[int] = set()
+        self._mouse_down_frame: set[int] = set()
+        self._viewport_last_size: tuple[int, int] | None = None
 
         # Detecção real do display
         desktop_info = pygame.display.Info()
@@ -346,12 +363,14 @@ class Janela(metaclass=JanelaMeta):
             self.render_scale = 1.0
             self.viewport_offset = (0, 0)
             self.viewport_rect = (0, 0, self.largura, self.altura)
+            self._viewport_last_size = None
             return
         rw, rh = self.real_screen.get_size()
         pos_x, pos_y, nova_w, nova_h, ratio = self._calcular_viewport(rw, rh)
         self.render_scale = float(ratio)
         self.viewport_offset = (int(pos_x), int(pos_y))
         self.viewport_rect = (int(pos_x), int(pos_y), int(nova_w), int(nova_h))
+        self._viewport_last_size = (rw, rh)
 
     def _aplicar_novo_real_screen(self, nova_superficie: pygame.Surface):
         """Atualiza self.real_screen preservando binding nativo de self.screen e métricas de viewport."""
@@ -360,6 +379,8 @@ class Janela(metaclass=JanelaMeta):
         if estava_nativo:
             self.screen = self.real_screen
             Janela.screen = self.screen
+        self._display_generation = getattr(self, "_display_generation", 0) + 1
+        self._forcar_limpeza_proximo_frame = True
         self._atualizar_metricas_viewport()
 
     def logical_to_screen(self, lx: float, ly: float) -> tuple[float, float]:
@@ -576,7 +597,11 @@ class Janela(metaclass=JanelaMeta):
         if lw < 1 or lh < 1:
             return px, py
 
-        pos_x, pos_y, nova_w, nova_h, ratio = self._calcular_viewport(lw, lh)
+        if (lw, lh) == getattr(self, "_viewport_last_size", None):
+            pos_x, pos_y = self.viewport_offset
+            ratio = self.render_scale
+        else:
+            pos_x, pos_y, _nova_w, _nova_h, ratio = self._calcular_viewport(lw, lh)
         if ratio <= 0.0:
             return px, py
 
@@ -625,6 +650,7 @@ class Janela(metaclass=JanelaMeta):
                     if nova is not None and nova is not self.real_screen:
                         self._aplicar_novo_real_screen(nova)
                     else:
+                        self._forcar_limpeza_proximo_frame = True
                         self._atualizar_metricas_viewport()
                 eventos_filtrados.append(ev)
                 continue
@@ -645,9 +671,20 @@ class Janela(metaclass=JanelaMeta):
             eventos_filtrados.append(ev)
 
         self.eventos = eventos_filtrados
+        keys_down: set[int] = set()
+        mouse_down: set[int] = set()
+        for ev in eventos_filtrados:
+            if ev.type == KEYDOWN:
+                keys_down.add(ev.key)
+            elif ev.type == pygame.MOUSEBUTTONDOWN:
+                mouse_down.add(ev.button)
+        self._keys_down_frame = keys_down
+        self._mouse_down_frame = mouse_down
+        self._eventos_snap_ref = self.eventos
+        self._eventos_snap_len = len(self.eventos)
         return self.eventos
 
-    def update(self, fps_alvo: int | None = None):
+    def update(self, fps_alvo: int | None = None, limpar_tela: bool = True):
         """
         Apresenta o buffer virtual na janela real com letterboxing e sincroniza o relógio de física.
         """
@@ -721,8 +758,16 @@ class Janela(metaclass=JanelaMeta):
                     print(f"[Protocolo Batata] pygame.display.update também falhou: {fallback_exc}", file=sys.stderr)
                     self._aviso_fallback_apresentacao = True
 
-        # 5. Limpeza do buffer para o próximo frame
-        self.screen.fill(self.cor_fundo)
+        # 5. Limpeza do buffer para o próximo frame (pula quando cena full-viewport já redesenha tudo)
+        pular_limpeza = (
+            (not limpar_tela)
+            and (not getattr(self, "_forcar_limpeza_proximo_frame", False))
+            and (self.screen is self.real_screen)
+            and (self.viewport_rect == (0, 0, largura_real, altura_real))
+        )
+        if not pular_limpeza:
+            self.screen.fill(self.cor_fundo)
+        self._forcar_limpeza_proximo_frame = False
 
         # 6. Sincronização do Relógio (FPS Cap e Delta Time clampado <= DT_CLAMP_MAX)
         limite_fps = int(self.fps_alvo if fps_alvo is None else fps_alvo)

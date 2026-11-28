@@ -16,6 +16,7 @@ from __future__ import annotations
 import math
 import os
 import random
+import time
 import wave
 from typing import Optional
 
@@ -174,6 +175,7 @@ class GerenciadorAudio:
     `geladeira tsunami.wav`) e nunca interrompe canais SFX ativos ao reproduzir
     novos efeitos sobrepostos.
     """
+    _instancia_ativa: Optional["GerenciadorAudio"] = None
 
     def __init__(
         self,
@@ -198,6 +200,7 @@ class GerenciadorAudio:
         self._pool_pitch: dict[str, list[pygame.mixer.Sound]] = {}
         self._ultimo_indice_pitch: dict[str, int] = {}
         self._sons_simples: dict[str, pygame.mixer.Sound] = {}
+        self._ultimo_tocar_sfx: dict[str, float] = {}
 
         # Sons sintetizados proceduralmente
         self._som_parry_clang: Optional[pygame.mixer.Sound] = None
@@ -268,7 +271,10 @@ class GerenciadorAudio:
         if not self._mixer_disponivel:
             return False
 
+        GerenciadorAudio._instancia_ativa = self
         self._pre_gerar_pools_pitch()
+        for chave_preload in ("morte_inimigo", "dano_jogador", "morte_jogador"):
+            self._obter_som_simples(chave_preload, f"sfx_{chave_preload}")
         self._som_parry_clang = self._sintetizar_parry_clang(1.0)
         self._sons_parry_clang_pitch = {
             "1.0": self._som_parry_clang,
@@ -569,6 +575,7 @@ class GerenciadorAudio:
         asset_key: str,
         pitch_aleatorio: bool = True,
         volume_mult: float = 1.0,
+        min_intervalo_s: float = 0.0,
     ) -> Optional[pygame.mixer.Channel]:
         """
         Reproduz um efeito sonoro de forma segura em áudio real e SDL_AUDIODRIVER=dummy.
@@ -581,6 +588,13 @@ class GerenciadorAudio:
             return None
 
         canon = _normalizar_chave_sfx(asset_key)
+        if min_intervalo_s > 0.0:
+            agora = time.monotonic()
+            ultimo = self._ultimo_tocar_sfx.get(canon, -1e9)
+            if (agora - ultimo) < min_intervalo_s:
+                return None
+            self._ultimo_tocar_sfx[canon] = agora
+
         pool = self._pool_pitch.get(canon)
         if pool:
             if pitch_aleatorio and len(pool) > 1:
@@ -726,6 +740,7 @@ class AnalisadorFFTBoss:
             self._tamanho_fft, d=1.0 / float(self._taxa_amostragem)
         )
         self._cache_limites_bandas: dict[int, list[tuple[int, int]]] = {}
+        self._cache_limites_bandas_np: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
         self._bandas_suavizadas: list[float] = []
 
         self._carregar_trilha()
@@ -763,6 +778,7 @@ class AnalisadorFFTBoss:
                 self._tamanho_fft, d=1.0 / float(self._taxa_amostragem)
             )
             self._cache_limites_bandas.clear()
+            self._cache_limites_bandas_np.clear()
             self._carregado = True
         except Exception:
             self._carregado = False
@@ -787,6 +803,10 @@ class AnalisadorFFTBoss:
             limites.append((lo, hi))
 
         self._cache_limites_bandas[num_bandas] = limites
+        los = np.array([b[0] for b in limites], dtype=np.intp)
+        his = np.array([b[1] for b in limites], dtype=np.intp)
+        inv_counts = 1.0 / np.maximum(1, his - los).astype(np.float64)
+        self._cache_limites_bandas_np[num_bandas] = (los, his, inv_counts)
         return limites
 
     def resetar(self) -> None:
@@ -830,7 +850,9 @@ class AnalisadorFFTBoss:
                 bloco = np.resize(self._amostras, self._tamanho_fft)
 
         espectro = np.abs(np.fft.rfft(bloco * self._janela_hann)) / (self._tamanho_fft * 0.5)
-        limites = self._obter_limites_bandas(n_bandas)
+        if n_bandas not in self._cache_limites_bandas_np:
+            self._obter_limites_bandas(n_bandas)
+        los, his, inv_counts = self._cache_limites_bandas_np[n_bandas]
 
         dt_val = max(0.0, float(dt))
         alpha_ataque = 1.0 - math.exp(-dt_val / self._tau_ataque) if dt_val > 0.0 else 0.0
@@ -840,20 +862,22 @@ class AnalisadorFFTBoss:
         db_max = -6.0
         db_range = db_max - db_min
 
-        saida: list[float] = []
-        for i, (lo, hi) in enumerate(limites):
-            fatia = espectro[lo:hi]
-            energia = float(np.sqrt(np.mean(fatia * fatia))) if fatia.size > 0 else 0.0
-            db = 20.0 * math.log10(energia + 1e-6)
-            bruto = _clamp((db - db_min) / db_range, 0.0, 1.0)
+        p2 = np.empty(espectro.shape[0] + 1, dtype=np.float64)
+        p2[0] = 0.0
+        np.cumsum(espectro * espectro, out=p2[1:])
+        energias = np.sqrt(np.maximum(0.0, (p2[his] - p2[los]) * inv_counts))
+        dbs = 20.0 * np.log10(energias + 1e-6)
+        brutos = np.clip((dbs - db_min) / db_range, 0.0, 1.0)
 
-            anterior = self._bandas_suavizadas[i]
+        suavizadas = self._bandas_suavizadas
+        for i in range(n_bandas):
+            bruto = float(brutos[i])
+            anterior = suavizadas[i]
             alpha = alpha_ataque if bruto >= anterior else alpha_queda
             suavizado = _clamp(anterior + (bruto - anterior) * alpha, 0.0, 1.0)
-            self._bandas_suavizadas[i] = suavizado
-            saida.append(suavizado)
+            suavizadas[i] = suavizado
 
-        return saida
+        return list(suavizadas)
 
     def obter_energia_grave(self, pos_ms: float, dt: float = 0.016, num_bandas: int = 28) -> float:
         """Retorna a energia normalizada [0.0, 1.0] das bandas graves (sub-bass/kick) da trilha do Boss."""

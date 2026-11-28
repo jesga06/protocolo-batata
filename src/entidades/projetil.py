@@ -3,6 +3,7 @@ Entidade de Projétil — Protocolo: Batata
 Controla a física, tempo de vida, renderização e colisões de tiros no jogo.
 """
 
+from collections import OrderedDict
 import math
 import os
 import pygame
@@ -17,6 +18,9 @@ class Projetil:
     Suporta múltiplos tipos de sprites, dano balístico direto e detonação de área (AoE).
     """
     _sprites: dict = {}
+    _scaled_cache: OrderedDict = OrderedDict()
+    _rot_cache: OrderedDict = OrderedDict()
+    _cache_display_gen: int = -1
 
     def __init__(
         self,
@@ -160,9 +164,10 @@ class Projetil:
         self.x += self.dir_x * self.velocidade * dt_val
         self.y += self.dir_y * self.velocidade * dt_val
 
-        self.rastro_posicoes.append((self.x + self.largura / 2.0, self.y + self.altura / 2.0))
-        if len(self.rastro_posicoes) > 16:
-            self.rastro_posicoes.pop(0)
+        if self.nao_desviavel or self.nao_parriavel or self.homing_ativo:
+            self.rastro_posicoes.append((self.x + self.largura / 2.0, self.y + self.altura / 2.0))
+            if len(self.rastro_posicoes) > 16:
+                self.rastro_posicoes.pop(0)
 
         self.tempo_vida_restante -= dt_val
 
@@ -378,8 +383,8 @@ class Projetil:
         if not self.ativo:
             return
 
-        draw_x = camera.transform_x(self.x) if camera else self.x
-        draw_y = camera.transform_y(self.y) if camera else self.y
+        draw_x = self.x - camera.x if camera else self.x
+        draw_y = self.y - camera.y if camera else self.y
 
         largura_janela = getattr(janela, "largura", 1280)
         altura_janela = getattr(janela, "altura", 720)
@@ -556,22 +561,37 @@ class Projetil:
 
         sprite = self._carregar_sprite(self.sprite_key)
         if sprite is not None:
+            disp_gen = getattr(janela, "_display_generation", 0)
+            if disp_gen != Projetil._cache_display_gen:
+                Projetil._scaled_cache.clear()
+                Projetil._rot_cache.clear()
+                Projetil._cache_display_gen = disp_gen
+
             # Garante escala do sprite compatível com a largura e altura do projétil
             if sprite.get_width() != self.largura or sprite.get_height() != self.altura:
                 escala_key = (self.sprite_key, self.largura, self.altura)
-                if getattr(self, "_cached_scaled_key", None) != escala_key or getattr(self, "_cached_scaled_surf", None) is None:
-                    self._cached_scaled_key = escala_key
-                    self._cached_scaled_surf = pygame.transform.scale(sprite, (self.largura, self.altura))
-                sprite = self._cached_scaled_surf
+                scaled = Projetil._scaled_cache.get(escala_key)
+                if scaled is None:
+                    scaled = pygame.transform.scale(sprite, (self.largura, self.altura))
+                    Projetil._scaled_cache[escala_key] = scaled
+                    if len(Projetil._scaled_cache) > 256:
+                        Projetil._scaled_cache.popitem(last=False)
+                else:
+                    Projetil._scaled_cache.move_to_end(escala_key)
+                sprite = scaled
 
             # Rotaciona foguetes, granadas e projéteis balísticos de acordo com o vetor de disparo
             if "foguete" in self.sprite_key or "granada" in self.sprite_key or "rifle" in self.sprite_key or "pistola" in self.sprite_key or "minigun" in self.sprite_key:
-                ang_deg = -math.degrees(math.atan2(self.dir_y, self.dir_x))
-                rot_key = (self.sprite_key, self.largura, self.altura, round(ang_deg, 1))
-                if getattr(self, "_cached_rot_key", None) != rot_key or getattr(self, "_cached_rot_surf", None) is None:
-                    self._cached_rot_key = rot_key
-                    self._cached_rot_surf = pygame.transform.rotate(sprite, ang_deg)
-                rot_sprite = self._cached_rot_surf
+                ang_q = int(round(-math.degrees(math.atan2(self.dir_y, self.dir_x)))) % 360
+                rot_key = (self.sprite_key, self.largura, self.altura, ang_q)
+                rot_sprite = Projetil._rot_cache.get(rot_key)
+                if rot_sprite is None:
+                    rot_sprite = pygame.transform.rotate(sprite, float(ang_q))
+                    Projetil._rot_cache[rot_key] = rot_sprite
+                    if len(Projetil._rot_cache) > 1024:
+                        Projetil._rot_cache.popitem(last=False)
+                else:
+                    Projetil._rot_cache.move_to_end(rot_key)
                 rot_rect = rot_sprite.get_rect(center=(int(cx_proj), int(cy_proj)))
                 screen.blit(rot_sprite, rot_rect)
             else:

@@ -113,9 +113,14 @@ class DroneCombate(DroneBase):
                 projeteis.append(proj_extra)
 
         try:
-            from PPlay.sound import Sound
-            sfx = Sound(obter_caminho_asset("sfx_tiro_pistola"))
-            sfx.play()
+            from src.sistemas.sistema_audio import GerenciadorAudio
+            audio = GerenciadorAudio._instancia_ativa
+            if audio is not None and audio.mixer_disponivel:
+                audio.tocar_sfx("sfx_tiro_pistola", pitch_aleatorio=True, min_intervalo_s=0.03)
+            else:
+                from PPlay.sound import Sound
+                sfx = Sound(obter_caminho_asset("sfx_tiro_pistola"))
+                sfx.play()
         except Exception:
             pass
 
@@ -138,7 +143,7 @@ class DroneCombate(DroneBase):
         Recebe e aplica modificadores mult_dano e mult_cadencia.
         Retorna lista de novos projéteis gerados.
         """
-        super().update(dt, jogador=jogador, *args, **kwargs)
+        super().update(dt, jogador, *args, **kwargs)
         if not self.ativo:
             return []
 
@@ -170,17 +175,19 @@ class DroneCombate(DroneBase):
                 d_cy = self.y + self.altura / 2.0
 
                 melhor_alvo = None
-                menor_dist = self.alcance_deteccao
+                menor_dist_sq = self.alcance_deteccao * self.alcance_deteccao
 
                 for inimigo in inimigos:
                     if not getattr(inimigo, "vivo", True) or getattr(inimigo, "em_fase", False):
                         continue
                     e_cx = inimigo.x + getattr(inimigo, "largura", 28) / 2.0
                     e_cy = inimigo.y + getattr(inimigo, "altura", 28) / 2.0
-                    dist = distancia(d_cx, d_cy, e_cx, e_cy)
+                    dx = e_cx - d_cx
+                    dy = e_cy - d_cy
+                    dist_sq = dx * dx + dy * dy
 
-                    if dist <= menor_dist:
-                        menor_dist = dist
+                    if dist_sq <= menor_dist_sq:
+                        menor_dist_sq = dist_sq
                         melhor_alvo = inimigo
 
                 if melhor_alvo is not None:
@@ -197,15 +204,17 @@ class DroneCombate(DroneBase):
             d_cx = self.x + self.largura / 2.0
             d_cy = self.y + self.altura / 2.0
             melhor_alvo = None
-            menor_dist = self.alcance_deteccao
+            menor_dist_sq = self.alcance_deteccao * self.alcance_deteccao
             for inimigo in inimigos:
                 if not getattr(inimigo, "vivo", True) or getattr(inimigo, "em_fase", False):
                     continue
                 e_cx = inimigo.x + getattr(inimigo, "largura", 28) / 2.0
                 e_cy = inimigo.y + getattr(inimigo, "altura", 28) / 2.0
-                dist = distancia(d_cx, d_cy, e_cx, e_cy)
-                if dist <= menor_dist:
-                    menor_dist = dist
+                dx = e_cx - d_cx
+                dy = e_cy - d_cy
+                dist_sq = dx * dx + dy * dy
+                if dist_sq <= menor_dist_sq:
+                    menor_dist_sq = dist_sq
                     melhor_alvo = inimigo
             self.alvo_atual = melhor_alvo
         else:

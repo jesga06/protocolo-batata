@@ -1,6 +1,5 @@
 """
 Testes Unitários — Milestone 3: Power-Ups / Consumables Catalog Audit & Expansion (R3)
-SSOT: CONFIGURACOES.md, PROJECT.md, architecture_cache.md
 Valida:
 1. gerar_pool_consumiveis_por_tier gera catálogo com 12 tipos de cards.
 2. Efeito de cura imediata: cura_pequena (+25 HP) e cura_grande (+50 HP).

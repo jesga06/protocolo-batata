@@ -1,6 +1,5 @@
 """
 Testes Unitários do Modal de Level Up (Phase 4 UI / R1) — Protocolo: Batata
-SSOT: CONFIGURACOES.md, s5.md, User Directives
 Valida:
 - Abertura e ativação ao subir de nível via SistemaXP.
 - Consumíveis em tiers para níveis padrão (não múltiplos de 5).

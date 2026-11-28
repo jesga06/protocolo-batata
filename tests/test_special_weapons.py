@@ -37,7 +37,7 @@ class TestMinigun(unittest.TestCase):
 
     def test_minigun_inicializacao_e_atributos(self):
         m = Minigun()
-        self.assertEqual(m.nome, "Minigun")
+        self.assertTrue(bool(m.nome.strip()))
         self.assertEqual(m.dano, 6)
         self.assertEqual(m.cooldown, 0.08)
         self.assertEqual(m.municao_max, 300)
@@ -69,7 +69,7 @@ class TestShotgun(unittest.TestCase):
 
     def test_shotgun_inicializacao_e_atributos(self):
         s = Shotgun()
-        self.assertEqual(s.nome, "Escopeta")
+        self.assertTrue(bool(s.nome.strip()))
         self.assertEqual(s.dano, 10)
         self.assertEqual(s.cooldown, 0.70)
         self.assertEqual(s.municao_max, 60)

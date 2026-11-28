@@ -7,6 +7,13 @@ from src.cenas.gameplay_combate import GameplayCombateMixin
 from src.cenas.gameplay_render import GameplayRenderMixin
 from src.entidades.jogador import Jogador
 from src.entidades.inimigo_base import InimigoBase
+from src.entidades.inimigo_padrao import InimigoPadrao
+from src.entidades.inimigo_rapido import InimigoRapido
+from src.entidades.inimigo_ranged import InimigoRanged
+from src.entidades.inimigo_phasing import InimigoPhasing
+from src.entidades.inimigo_impressora import InimigoImpressoraTermica
+from src.entidades.inimigo_ninja import InimigoNinja
+from src.entidades.inimigo_blindado import InimigoBlindado
 from src.entidades.projetil import Projetil
 from src.armas.pistola import Pistola
 from src.armas.melee import Melee
@@ -54,6 +61,7 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
     """
     Cena principal de combate e sobrevivência na arena.
     """
+    preenche_viewport_completo = True
     _tile_piso = None
     _btn_gear_img = None
     _slot_inv_img = None
@@ -236,6 +244,10 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
         self._melee_surf_cache: dict[int, pygame.Surface] = {}
         self._vsync_strip_surf = None
         self._cooldown_menu_toggle: float = 0.0
+        self._ultimo_mouse_visivel: bool | None = None
+        self._scavenger_estava_ativo: bool = False
+        self._boss_fft_bandas_frame = None
+        self._boss_fft_frame_pronto: bool = False
 
         # Inicialização da trilha sonora dinâmica (corte abrupto para anticipation)
         from src.sistemas.sistema_musica import obter_sistema_musica
@@ -796,14 +808,18 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
                 or not getattr(self.jogador, "vivo", True)
             )
             if not getattr(self, "_cursor_hw_ativo", False):
-                pygame.mouse.set_visible(mostrar_cursor_sistema)
+                if getattr(self, "_ultimo_mouse_visivel", None) is not mostrar_cursor_sistema:
+                    pygame.mouse.set_visible(mostrar_cursor_sistema)
+                    self._ultimo_mouse_visivel = mostrar_cursor_sistema
             elif mostrar_cursor_sistema:
                 try:
                     pygame.mouse.set_cursor(pygame.SYSTEM_CURSOR_ARROW)
                 except Exception:
                     pass
                 self._cursor_hw_ativo = False
-                pygame.mouse.set_visible(True)
+                if getattr(self, "_ultimo_mouse_visivel", None) is not True:
+                    pygame.mouse.set_visible(True)
+                    self._ultimo_mouse_visivel = True
 
         # 0. Se o Menu de Debug estiver ativo, processa seus inputs e congela o jogo
         if hasattr(self, "menu_debug"):
@@ -1101,11 +1117,12 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
                     dt_real,
                 )
 
-        # Leitura única de FFT do Boss (1x por frame em dt_real)
+        # Leitura única de FFT do Boss (1x por frame em dt_real; compartilhada em one-shot com draw())
         bass_energy_frame = 0.0
+        boss_vivo_fft = self.chefe_final is not None and self.chefe_final.vivo
+        cutscene_musica_fft = self.boss_cutscene_ativa and self.boss_cutscene_fase == "musica_in"
         if (
-            self.chefe_final is not None
-            and self.chefe_final.vivo
+            (boss_vivo_fft or cutscene_musica_fft)
             and hasattr(self, "analisador_fft_boss")
             and self.analisador_fft_boss is not None
         ):
@@ -1116,8 +1133,13 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
             except Exception:
                 pos_ms = -1
             if pos_ms is None or pos_ms < 0:
-                pos_ms = self.tempo_sobrevivencia * 1000.0
-            bass_energy_frame = self.analisador_fft_boss.obter_energia_grave(float(pos_ms), dt=dt_real)
+                pos_ms = (self.boss_cutscene_timer if self.boss_cutscene_ativa else self.tempo_sobrevivencia) * 1000.0
+            bandas_fft = self.analisador_fft_boss.obter_bandas(float(pos_ms), dt=dt_real, num_bandas=28)
+            self._boss_fft_bandas_frame = bandas_fft
+            self._boss_fft_frame_pronto = True
+            if bandas_fft:
+                graves = bandas_fft[:min(5, len(bandas_fft))]
+                bass_energy_frame = float(sum(graves) / float(len(graves)))
 
         # Sub-stepping seguro para dt_sim (mantém cada passo <= DT_CLAMP_MAX mesmo em 200% + 15 FPS)
         dt_sim_total = max(0.0, dt_real * vel_jogo_mult * whiteout_scale)
@@ -1140,48 +1162,8 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
             if self.vitoria or self.game_over or getattr(self, "hitstop_timer", 0.0) > 0.0:
                 break
 
-    def _executar_passo_simulacao(
-        self,
-        dt: float,
-        dt_real_step: float,
-        dt_real_frame: float,
-        mods,
-        vel_jogo_mult: float,
-        cutscene_congelada: bool,
-        timer_congelado: bool,
-        permitir_eventos_borda: bool,
-        bass_energy_frame: float,
-    ) -> None:
-        if not timer_congelado and not cutscene_congelada:
-            self.tempo_sobrevivencia += dt
-
-        # Atualiza sistema de partículas (em tempo de simulação)
-        self.sistema_particulas.update(dt)
-
-        # Processamento de disparos de eco (Multithreading Overclock)
-        if not cutscene_congelada:
-            novos_ecos = []
-            for echo in self.tiros_echo_pendentes:
-                echo["timer"] -= dt
-                if echo["timer"] <= 0.0:
-                    self.projeteis.extend(echo["projeteis"])
-                else:
-                    novos_ecos.append(echo)
-            self.tiros_echo_pendentes = novos_ecos
-
-        # Condição de vitória: disparada exclusivamente pela derrota do Chefe Final (Geladeira Tsunami)
-        if self.chefe_final is not None and not self.chefe_final.vivo and not self.vitoria and self.jogador.vivo:
-            if not getattr(self.chefe_final, "_abate_contabilizado", False):
-                self.chefe_final._abate_contabilizado = True
-                self.abates += 1
-                self.pontos += getattr(self.chefe_final, "score_valor", 5000)
-            self.vitoria = True
-            self._acionar_vitoria()
-            return
-
-        mods = self.config_sistema.obter_modificadores() if hasattr(self, "config_sistema") and self.config_sistema else None
-
-        # Triggers de Overclock e Configs Globais (Kernel Panic, Barramento, HUD Pulse)
+    def _atualizar_triggers_overclock_step(self, dt: float, mods) -> None:
+        """Processa gatilhos de Overclock e configs globais (Kernel Panic, Barramento, HUD Pulse)."""
         if getattr(self.jogador, "kernel_panic_trigger", False):
             self.jogador.kernel_panic_trigger = False
             self.arena_freeze_timer = 4.0
@@ -1206,117 +1188,116 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
                 self.jogador.aplicar_pulso_magnetico(self.sistema_drops.drops)
                 self.sistema_particulas.emitir_onda_choque(self.jogador.x + self.jogador.largura / 2.0, self.jogador.y + self.jogador.altura / 2.0, raio_max=160.0)
 
-        centro_jogador_x = self.jogador.x + self.jogador.largura / 2.0
-        centro_jogador_y = self.jogador.y + self.jogador.altura / 2.0
+    def _atualizar_jogador_e_drones_step(
+        self,
+        dt: float,
+        dt_real_frame: float,
+        mods,
+        permitir_eventos_borda: bool,
+    ) -> tuple[float, float, float, float]:
+        """Atualiza input, movimentação, drones, câmera e disparos do jogador."""
+        teclado_sub = self.teclado
+        if not permitir_eventos_borda and self.teclado is not None:
+            class _TecladoSemBorda:
+                def __init__(self, base):
+                    self._base = base
+                def key_down(self, *_args, **_kwargs):
+                    return False
+                def __getattr__(self, nome):
+                    return getattr(self._base, nome)
+            teclado_sub = _TecladoSemBorda(self.teclado)
+        self.jogador.processar_input(
+            teclado_sub,
+            self.mouse,
+            dt,
+            config_sistema=self.config_sistema,
+            limite_arena=(self.largura_arena, self.altura_arena),
+            camera=self.camera
+        )
+        hitbox_mult = (getattr(mods, "hitbox_projeteis_mult", 1.0) if mods else 1.0) * (getattr(mods, "resolucao_chunky_hitbox", 1.0) if mods else 1.0)
+        mult_dano_buff = 1.05 if getattr(self.jogador, "buff_dano_timer", 0.0) > 0.0 else 1.0
 
-        crit_chance, crit_mult = 0.0, 2.0
-        if not cutscene_congelada:
-            teclado_sub = self.teclado
-            if not permitir_eventos_borda and self.teclado is not None:
-                class _TecladoSemBorda:
-                    def __init__(self, base):
-                        self._base = base
-                    def key_down(self, *_args, **_kwargs):
-                        return False
-                    def __getattr__(self, nome):
-                        return getattr(self._base, nome)
-                teclado_sub = _TecladoSemBorda(self.teclado)
-            self.jogador.processar_input(
-                teclado_sub,
-                self.mouse,
-                dt,
-                config_sistema=self.config_sistema,
-                limite_arena=(self.largura_arena, self.altura_arena),
-                camera=self.camera
-            )
-            hitbox_mult = (getattr(mods, "hitbox_projeteis_mult", 1.0) if mods else 1.0) * (getattr(mods, "resolucao_chunky_hitbox", 1.0) if mods else 1.0)
-            mult_dano_buff = 1.05 if getattr(self.jogador, "buff_dano_timer", 0.0) > 0.0 else 1.0
+        efeitos_inst = self._obter_efeitos_combate() if hasattr(self, "_obter_efeitos_combate") else getattr(self, "efeitos_combate", None)
+        if efeitos_inst is not None:
+            self.jogador.mult_cadencia_efeitos = efeitos_inst.obter_mult_cadencia()
+            self.jogador.mult_vel_efeitos = efeitos_inst.obter_mult_velocidade()
+            self.jogador.mult_dano_recebido_efeitos = efeitos_inst.obter_mult_dano_recebido()
+        else:
+            self.jogador.mult_cadencia_efeitos = 1.0
+            self.jogador.mult_vel_efeitos = 1.0
+            self.jogador.mult_dano_recebido_efeitos = 1.0
 
-            efeitos_inst = self._obter_efeitos_combate() if hasattr(self, "_obter_efeitos_combate") else getattr(self, "efeitos_combate", None)
-            if efeitos_inst is not None:
-                self.jogador.mult_cadencia_efeitos = efeitos_inst.obter_mult_cadencia()
-                self.jogador.mult_vel_efeitos = efeitos_inst.obter_mult_velocidade()
-                self.jogador.mult_dano_recebido_efeitos = efeitos_inst.obter_mult_dano_recebido()
-            else:
-                self.jogador.mult_cadencia_efeitos = 1.0
-                self.jogador.mult_vel_efeitos = 1.0
-                self.jogador.mult_dano_recebido_efeitos = 1.0
+        tiros_drone = self.jogador.update(
+            dt,
+            drops=self.sistema_drops.drops,
+            inimigos=self.inimigos
+        )
+        self._clamp_entidade_arena(self.jogador)
+        if getattr(self.jogador, "pulso_frio_pronto", False):
+            self.jogador.pulso_frio_pronto = False
+            cx_j = self.jogador.x + self.jogador.largura / 2.0
+            cy_j = self.jogador.y + self.jogador.altura / 2.0
+            self.sistema_particulas.emitir_onda_choque(cx_j, cy_j, raio_max=220.0, cor=(100, 220, 255))
+            self.sistema_particulas.emitir_faiscas(cx_j, cy_j, cor=(140, 235, 255), qtd=14)
+            for inim_frio in self.inimigos:
+                if getattr(inim_frio, "vivo", True):
+                    icx_fr = inim_frio.x + getattr(inim_frio, "largura", 28) / 2.0
+                    icy_fr = inim_frio.y + getattr(inim_frio, "altura", 28) / 2.0
+                    if distancia(cx_j, cy_j, icx_fr, icy_fr) <= 220.0:
+                        inim_frio.slow_timer = max(getattr(inim_frio, "slow_timer", 0.0), 3.0)
+                        inim_frio.slow_fator = min(getattr(inim_frio, "slow_fator", 1.0), 0.50)
+        if getattr(self.jogador, "evento_cura_drone", 0) > 0:
+            val_c = self.jogador.evento_cura_drone
+            self.jogador.evento_cura_drone = 0
+            self.aura_cura_timer = 0.65
+            self.toasts_coleta.append({
+                "texto": tr("ui_geral", "toast_cura", val=val_c),
+                "cor": VERDE_CURA,
+                "x": self.jogador.x + 16,
+                "y": self.jogador.y - 12,
+                "tempo": 1.1,
+                "tempo_max": 1.1
+            })
+        for d_sup in getattr(self.jogador, "drones", []):
+            if hasattr(d_sup, "zonas_estase_pendentes") and d_sup.zonas_estase_pendentes:
+                self.zonas_estase.extend(d_sup.zonas_estase_pendentes)
+                d_sup.zonas_estase_pendentes.clear()
+        if tiros_drone:
+            for p_dr in tiros_drone:
+                p_dr.origem_drone = True
+                if hitbox_mult != 1.0:
+                    p_dr.largura = max(2, int(round(p_dr.largura * hitbox_mult)))
+                    p_dr.altura = max(2, int(round(p_dr.altura * hitbox_mult)))
+                    p_dr.width = p_dr.largura
+                    p_dr.height = p_dr.altura
+            self.projeteis.extend(tiros_drone)
 
-            tiros_drone = self.jogador.update(
-                dt,
-                drops=self.sistema_drops.drops,
-                inimigos=self.inimigos
-            )
-            self._clamp_entidade_arena(self.jogador)
-            if getattr(self.jogador, "pulso_frio_pronto", False):
-                self.jogador.pulso_frio_pronto = False
-                cx_j = self.jogador.x + self.jogador.largura / 2.0
-                cy_j = self.jogador.y + self.jogador.altura / 2.0
-                self.sistema_particulas.emitir_onda_choque(cx_j, cy_j, raio_max=220.0, cor=(100, 220, 255))
-                self.sistema_particulas.emitir_faiscas(cx_j, cy_j, cor=(140, 235, 255), qtd=14)
-                for inim_frio in self.inimigos:
-                    if getattr(inim_frio, "vivo", True):
-                        icx_fr = inim_frio.x + getattr(inim_frio, "largura", 28) / 2.0
-                        icy_fr = inim_frio.y + getattr(inim_frio, "altura", 28) / 2.0
-                        if distancia(cx_j, cy_j, icx_fr, icy_fr) <= 220.0:
-                            inim_frio.slow_timer = max(getattr(inim_frio, "slow_timer", 0.0), 3.0)
-                            inim_frio.slow_fator = min(getattr(inim_frio, "slow_fator", 1.0), 0.50)
-            if getattr(self.jogador, "evento_cura_drone", 0) > 0:
-                val_c = self.jogador.evento_cura_drone
-                self.jogador.evento_cura_drone = 0
-                self.aura_cura_timer = 0.65
-                self.toasts_coleta.append({
-                    "texto": tr("ui_geral", "toast_cura", val=val_c),
-                    "cor": VERDE_CURA,
-                    "x": self.jogador.x + 16,
-                    "y": self.jogador.y - 12,
-                    "tempo": 1.1,
-                    "tempo_max": 1.1
-                })
-            for d_sup in getattr(self.jogador, "drones", []):
-                if hasattr(d_sup, "zonas_estase_pendentes") and d_sup.zonas_estase_pendentes:
-                    self.zonas_estase.extend(d_sup.zonas_estase_pendentes)
-                    d_sup.zonas_estase_pendentes.clear()
-            if tiros_drone:
-                for p_dr in tiros_drone:
-                    p_dr.origem_drone = True
-                    if hitbox_mult != 1.0:
-                        p_dr.largura = max(2, int(round(p_dr.largura * hitbox_mult)))
-                        p_dr.altura = max(2, int(round(p_dr.altura * hitbox_mult)))
-                        p_dr.width = p_dr.largura
-                        p_dr.height = p_dr.altura
-                self.projeteis.extend(tiros_drone)
+        slot_atual = getattr(self.jogador, "slot_ativo", None)
+        arma_atual = self.jogador.obter_arma_ativa() if self.jogador.vivo else None
+        self._ultimo_slot_ativo = slot_atual
+        self._arma_ativa_anterior = arma_atual
 
-            slot_atual = getattr(self.jogador, "slot_ativo", None)
-            arma_atual = self.jogador.obter_arma_ativa() if self.jogador.vivo else None
-            self._ultimo_slot_ativo = slot_atual
-            self._arma_ativa_anterior = arma_atual
+        val_suav = self.config_sistema.obter_valor("suavizacao_camera") if hasattr(self, "config_sistema") and self.config_sistema else "ligado"
+        suavizacao_fator = 1.0 if str(val_suav).lower() in ("desligado", "0", "false") else (1.0 - (1.0 - CAMERA_DAMPING_K) ** (dt * 60.0))
+        self.camera.follow(self.jogador, suavizacao=suavizacao_fator)
 
-            # Atualiza a posição da câmera para seguir o jogador suavemente (dt-independente com CAMERA_DAMPING_K)
-            val_suav = self.config_sistema.obter_valor("suavizacao_camera") if hasattr(self, "config_sistema") and self.config_sistema else "ligado"
-            suavizacao_fator = 1.0 if str(val_suav).lower() in ("desligado", "0", "false") else (1.0 - (1.0 - CAMERA_DAMPING_K) ** (dt * 60.0))
-            self.camera.follow(self.jogador, suavizacao=suavizacao_fator)
+        return self._atualizar_disparos_jogador(
+            dt,
+            mods,
+            hitbox_mult,
+            mult_dano_buff,
+            permitir_eventos_borda=permitir_eventos_borda,
+            dt_real_ping=dt_real_frame,
+        )
 
-            # =========================================================================
-            # 2. DISPARO DE ARMAS (PISTOLA, MELEE E ESPECIAIS COM BUFFER DE INPUT)
-            # =========================================================================
-            centro_jogador_x, centro_jogador_y, crit_chance, crit_mult = self._atualizar_disparos_jogador(
-                dt,
-                mods,
-                hitbox_mult,
-                mult_dano_buff,
-                permitir_eventos_borda=permitir_eventos_borda,
-                dt_real_ping=dt_real_frame,
-            )
-
-        # Atualiza o tempo de vida dos efeitos visuais de Melee e pulso de ASSAULT_INTRO
+    def _atualizar_hologramas_e_hooks_tick(self, dt: float, mods) -> None:
+        """Atualiza efeitos visuais de Melee, pulso de ASSAULT_INTRO, hologramas e hooks B+ ao_tick."""
         if getattr(self, "pulso_assault_intro_timer", 0.0) > 0.0:
             self.pulso_assault_intro_timer = max(0.0, self.pulso_assault_intro_timer - dt)
         for ef in self.efeitos_melee:
             ef["tempo"] -= dt
         self.efeitos_melee = [ef for ef in self.efeitos_melee if ef["tempo"] > 0]
 
-        # Atualiza Hologramas e hooks B+ por tick
         if hasattr(self, "hologramas") and self.hologramas:
             for holo in self.hologramas:
                 if hasattr(holo, "update"):
@@ -1338,7 +1319,7 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
                                         self._registrar_abate_inimigo(inim, mods)
             self.hologramas = [h for h in self.hologramas if getattr(h, "vivo", True)]
 
-        if hasattr(self, "efeitos_combate") and self.efeitos_combate is not None:
+        if hasattr(self, "efeitos_combate") and self.efeitos_combate is not None and getattr(self.efeitos_combate, "efeitos", True):
             ctx_tick = ContextoCombate(
                 cena=self,
                 jogador=self.jogador,
@@ -1353,169 +1334,181 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
             )
             self.efeitos_combate.disparar_ao_tick(ctx_tick, dt)
 
-        # =========================================================================
-        # 3. SPAWNER DE INIMIGOS
-        # =========================================================================
+    def _atualizar_spawner_step(
+        self,
+        dt: float,
+        mods,
+        vel_jogo_mult: float,
+        cutscene_congelada: bool,
+        centro_jogador_x: float,
+        centro_jogador_y: float,
+    ) -> None:
+        """Atualiza o spawn de hordas, apoio do chefe final e gatilho de transição ao Boss."""
         spawn_liberado = getattr(self.menu_debug, "spawn_natural_ativo", True) if hasattr(self, "menu_debug") else True
-        if spawn_liberado and not cutscene_congelada and not self.boss_grace_period_ativo and self.arena_freeze_timer <= 0.0:
-            fogo_cruzado_ranged = (str(self.config_sistema.obter_valor("inimigos_ranged")).lower() in ("ligado", "true", "1")) if hasattr(self, "config_sistema") and self.config_sistema else False
-            permitir_ranged = True
-            hp_inim_mult = getattr(mods, "hp_inimigos_mult", 1.0) if mods else 1.0
-            vel_inim_mult = getattr(mods, "vel_inimigos_mult", 1.0) if mods else 1.0
-            possui_elite = any(getattr(e, "is_elite", False) and getattr(e, "vivo", True) for e in self.inimigos) or (self.chefe_final is not None and self.chefe_final.vivo)
+        if not (spawn_liberado and not cutscene_congelada and not self.boss_grace_period_ativo and self.arena_freeze_timer <= 0.0):
+            return
+        fogo_cruzado_ranged = (str(self.config_sistema.obter_valor("inimigos_ranged")).lower() in ("ligado", "true", "1")) if hasattr(self, "config_sistema") and self.config_sistema else False
+        permitir_ranged = True
+        hp_inim_mult = getattr(mods, "hp_inimigos_mult", 1.0) if mods else 1.0
+        vel_inim_mult = getattr(mods, "vel_inimigos_mult", 1.0) if mods else 1.0
 
-            if self.chefe_final is not None and self.chefe_final.vivo:
-                if getattr(self.chefe_final, "estado", "") not in ("morte", ESTADO_MORTE):
-                    # Durante o Chefe Final: ondas híbridas de especialistas coreografadas por fase (cap 24)
-                    from src.entidades.inimigo_padrao import InimigoPadrao
-                    from src.entidades.inimigo_rapido import InimigoRapido
-                    from src.entidades.inimigo_ranged import InimigoRanged
-                    from src.entidades.inimigo_phasing import InimigoPhasing
-                    from src.entidades.inimigo_impressora import InimigoImpressoraTermica
-                    from src.entidades.inimigo_ninja import InimigoNinja
-                    from src.entidades.inimigo_blindado import InimigoBlindado
-                    mobs_comuns = [e for e in self.inimigos if e.vivo and e != self.chefe_final and not getattr(e, "is_caixa_som", False)]
-                    ninjas_vivos = sum(1 for e in mobs_comuns if getattr(e, "is_ninja", False))
-                    impressoras_vivas = sum(1 for e in mobs_comuns if type(e).__name__ == "InimigoImpressoraTermica")
-                    if len(mobs_comuns) < 24 and random.random() < min(0.95, 1.6 * dt * 3.0):
-                        ex, ey = self.spawner.gerar_posicao_spawn(
-                            self.camera.x, self.camera.y,
-                            view_w=LARGURA_TELA, view_h=ALTURA_TELA,
-                            arena_w=self.largura_arena, arena_h=self.altura_arena
-                        )
-                        estado_boss = str(getattr(self.chefe_final, "estado", "fase1"))
-                        r_mob = random.random()
-                        if estado_boss == "fase1":
-                            if ninjas_vivos < 1 and r_mob < 0.14:
-                                mob_boss = InimigoNinja(x=ex, y=ey)
-                            elif r_mob < 0.40:
-                                mob_boss = InimigoRapido(x=ex, y=ey)
-                            elif r_mob < 0.60:
-                                mob_boss = InimigoRanged(x=ex, y=ey, modo_homing=fogo_cruzado_ranged)
-                                if fogo_cruzado_ranged:
-                                    mob_boss.rajada_tripla = True
-                            else:
-                                mob_boss = InimigoPadrao(x=ex, y=ey)
-                        elif estado_boss == "fase2":
-                            if impressoras_vivas < 1 and r_mob < 0.16:
-                                mob_boss = InimigoImpressoraTermica(x=ex, y=ey)
-                            elif r_mob < 0.36:
-                                mob_boss = InimigoPhasing(x=ex, y=ey)
-                            elif r_mob < 0.62:
-                                mob_boss = InimigoRapido(x=ex, y=ey)
-                            else:
-                                mob_boss = InimigoRanged(x=ex, y=ey, modo_homing=fogo_cruzado_ranged)
-                                if fogo_cruzado_ranged:
-                                    mob_boss.rajada_tripla = True
-                        else:
-                            if impressoras_vivas < 1 and r_mob < 0.14:
-                                mob_boss = InimigoImpressoraTermica(x=ex, y=ey)
-                            elif ninjas_vivos < 1 and r_mob < 0.28:
-                                mob_boss = InimigoNinja(x=ex, y=ey)
-                            elif r_mob < 0.48:
-                                mob_boss = InimigoBlindado(x=ex, y=ey)
-                            else:
-                                mob_boss = InimigoRapido(x=ex, y=ey)
-                        escala_hp_tempo = self.spawner.calcular_escala_hp_tempo(self.tempo_sobrevivencia)
-                        mob_boss.hp_max = max(1, int(round(mob_boss.hp_max * hp_inim_mult * escala_hp_tempo)))
-                        mob_boss.hp = mob_boss.hp_max
-                        mob_boss.velocidade = float(mob_boss.velocidade) * vel_inim_mult
-                        if hasattr(mob_boss, "orientar_para"):
-                            mob_boss.orientar_para(centro_jogador_x, centro_jogador_y)
-                        self.inimigos.append(mob_boss)
-            else:
-                gatilho_intro = (
-                    self.sistema_musica.consumir_evento_assault_intro()
-                    if hasattr(self, "sistema_musica") and self.sistema_musica is not None
-                    else False
-                )
-                if gatilho_intro:
-                    self.pulso_assault_intro_timer = 1.6
-                fase_onda = (
-                    getattr(self.sistema_musica, "fase_onda_atual", "ANTICIPATION")
-                    if hasattr(self, "sistema_musica") and self.sistema_musica is not None
-                    else None
-                )
-                contagens_taticas = {"ranged": 0, "impressora": 0, "tank": 0, "ninja": 0}
-                total_vivos = 0
-                for e in self.inimigos:
-                    if not getattr(e, "vivo", True):
-                        continue
-                    total_vivos += 1
-                    nome_cls = type(e).__name__
-                    if nome_cls == "InimigoRanged":
-                        contagens_taticas["ranged"] += 1
+        boss_vivo = self.chefe_final is not None and self.chefe_final.vivo
+        possui_elite = boss_vivo
+        contagens_taticas = {"ranged": 0, "impressora": 0, "tank": 0, "ninja": 0}
+        total_vivos = 0
+        mobs_comuns_len = 0
+        ninjas_boss = 0
+        impressoras_boss = 0
+
+        for e in self.inimigos:
+            if not getattr(e, "vivo", True):
+                continue
+            total_vivos += 1
+            if not possui_elite and getattr(e, "is_elite", False):
+                possui_elite = True
+            nome_cls = type(e).__name__
+            is_ninja_e = getattr(e, "is_ninja", False)
+            if boss_vivo:
+                if e != self.chefe_final and not getattr(e, "is_caixa_som", False):
+                    mobs_comuns_len += 1
+                    if is_ninja_e:
+                        ninjas_boss += 1
                     elif nome_cls == "InimigoImpressoraTermica":
-                        contagens_taticas["impressora"] += 1
-                    elif nome_cls == "InimigoTank":
-                        contagens_taticas["tank"] += 1
-                    elif getattr(e, "is_ninja", False):
-                        contagens_taticas["ninja"] += 1
+                        impressoras_boss += 1
+            else:
+                if nome_cls == "InimigoRanged":
+                    contagens_taticas["ranged"] += 1
+                elif nome_cls == "InimigoImpressoraTermica":
+                    contagens_taticas["impressora"] += 1
+                elif nome_cls == "InimigoTank":
+                    contagens_taticas["tank"] += 1
+                elif is_ninja_e:
+                    contagens_taticas["ninja"] += 1
 
-                forcar_rajada = bool(getattr(mods, "inimigos_ranged_bullet_hell", False) or fogo_cruzado_ranged)
-                novos_inimigos = self.spawner.update(
-                    dt=dt,
-                    camera_x=self.camera.x,
-                    camera_y=self.camera.y,
-                    total_inimigos_vivos=total_vivos,
-                    view_w=LARGURA_TELA,
-                    view_h=ALTURA_TELA,
-                    arena_w=self.largura_arena,
-                    arena_h=self.altura_arena,
-                    hp_mult=hp_inim_mult,
-                    vel_mult=vel_inim_mult,
-                    permitir_ranged=permitir_ranged,
-                    possui_elite_vivo=possui_elite,
-                    ninjas_vivos=contagens_taticas["ninja"],
-                    fase_onda=fase_onda,
-                    gatilho_assault_intro=gatilho_intro,
-                    contagens_taticas=contagens_taticas,
-                    forcar_rajada_tripla=forcar_rajada,
-                )
-                if fogo_cruzado_ranged:
-                    for ni in novos_inimigos:
-                        if hasattr(ni, "rajada_tripla"):
-                            ni.rajada_tripla = True
-                        if hasattr(ni, "modo_homing"):
-                            ni.modo_homing = True
-                for ni in novos_inimigos:
-                    if hasattr(ni, "orientar_para"):
-                        ni.orientar_para(centro_jogador_x, centro_jogador_y)
-                self.inimigos.extend(novos_inimigos)
+        if boss_vivo:
+            if getattr(self.chefe_final, "estado", "") not in ("morte", ESTADO_MORTE):
+                ninjas_vivos = ninjas_boss
+                impressoras_vivas = impressoras_boss
+                if mobs_comuns_len < 24 and random.random() < min(0.95, 1.6 * dt * 3.0):
+                    ex, ey = self.spawner.gerar_posicao_spawn(
+                        self.camera.x, self.camera.y,
+                        view_w=LARGURA_TELA, view_h=ALTURA_TELA,
+                        arena_w=self.largura_arena, arena_h=self.altura_arena
+                    )
+                    estado_boss = str(getattr(self.chefe_final, "estado", "fase1"))
+                    r_mob = random.random()
+                    if estado_boss == "fase1":
+                        if ninjas_vivos < 1 and r_mob < 0.14:
+                            mob_boss = InimigoNinja(x=ex, y=ey)
+                        elif r_mob < 0.40:
+                            mob_boss = InimigoRapido(x=ex, y=ey)
+                        elif r_mob < 0.60:
+                            mob_boss = InimigoRanged(x=ex, y=ey, modo_homing=fogo_cruzado_ranged)
+                            if fogo_cruzado_ranged:
+                                mob_boss.rajada_tripla = True
+                        else:
+                            mob_boss = InimigoPadrao(x=ex, y=ey)
+                    elif estado_boss == "fase2":
+                        if impressoras_vivas < 1 and r_mob < 0.16:
+                            mob_boss = InimigoImpressoraTermica(x=ex, y=ey)
+                        elif r_mob < 0.36:
+                            mob_boss = InimigoPhasing(x=ex, y=ey)
+                        elif r_mob < 0.62:
+                            mob_boss = InimigoRapido(x=ex, y=ey)
+                        else:
+                            mob_boss = InimigoRanged(x=ex, y=ey, modo_homing=fogo_cruzado_ranged)
+                            if fogo_cruzado_ranged:
+                                mob_boss.rajada_tripla = True
+                    else:
+                        if impressoras_vivas < 1 and r_mob < 0.14:
+                            mob_boss = InimigoImpressoraTermica(x=ex, y=ey)
+                        elif ninjas_vivos < 1 and r_mob < 0.28:
+                            mob_boss = InimigoNinja(x=ex, y=ey)
+                        elif r_mob < 0.48:
+                            mob_boss = InimigoBlindado(x=ex, y=ey)
+                        else:
+                            mob_boss = InimigoRapido(x=ex, y=ey)
+                    escala_hp_tempo = self.spawner.calcular_escala_hp_tempo(self.tempo_sobrevivencia)
+                    mob_boss.hp_max = max(1, int(round(mob_boss.hp_max * hp_inim_mult * escala_hp_tempo)))
+                    mob_boss.hp = mob_boss.hp_max
+                    mob_boss.velocidade = float(mob_boss.velocidade) * vel_inim_mult
+                    if hasattr(mob_boss, "orientar_para"):
+                        mob_boss.orientar_para(centro_jogador_x, centro_jogador_y)
+                    self.inimigos.append(mob_boss)
+            return
 
-                # Gatilho Nível 12 após ~3:05 (185s) OU 2º Ciclo Musical (MINIBOSS_CICLOS_RUN) / fallback tempo_elite >= 195s
-                nivel_max = getattr(getattr(self.jogador, "sistema_xp", None), "nivel_max", 12)
-                ciclos_concluidos = (
-                    getattr(self.sistema_musica, "ciclos_assault_concluidos", 0)
-                    if hasattr(self, "sistema_musica") and self.sistema_musica is not None
-                    else 0
-                )
-                if self.chefe_final is None and not self.boss_cutscene_ativa and not self.boss_grace_period_ativo:
-                    qtd_elites_spawn = len(getattr(self.spawner, "bosses_spawnados_indices", set()))
-                    if getattr(self.jogador, "nivel", 1) >= nivel_max and getattr(self, "tempo_sobrevivencia", 0.0) >= 185.0:
-                        if vel_jogo_mult <= 1.001 or qtd_elites_spawn >= MINIBOSS_CICLOS_RUN or ciclos_concluidos >= MINIBOSS_CICLOS_RUN:
-                            self.iniciar_boss_grace_period()
-                    elif not possui_elite and (ciclos_concluidos >= MINIBOSS_CICLOS_RUN or getattr(self.spawner, "tempo_elite", 0.0) >= 195.0):
-                        if vel_jogo_mult >= 0.999 or getattr(self, "tempo_sobrevivencia", 0.0) >= 150.0 or getattr(self.jogador, "nivel", 1) >= 10:
-                            self.iniciar_boss_grace_period()
-
-        # =========================================================================
-        # 4. FÍSICA DOS PROJÉTEIS
-        # =========================================================================
-        self._atualizar_fisica_projeteis(
-            dt,
-            mods,
-            cutscene_congelada,
-            centro_jogador_x,
-            centro_jogador_y,
+        gatilho_intro = (
+            self.sistema_musica.consumir_evento_assault_intro()
+            if hasattr(self, "sistema_musica") and self.sistema_musica is not None
+            else False
+        )
+        if gatilho_intro:
+            self.pulso_assault_intro_timer = 1.6
+        fase_onda = (
+            getattr(self.sistema_musica, "fase_onda_atual", "ANTICIPATION")
+            if hasattr(self, "sistema_musica") and self.sistema_musica is not None
+            else None
         )
 
-        # =========================================================================
-        # 5. IA DOS INIMIGOS E DANO DE CONTATO NO JOGADOR
-        # =========================================================================
-        val_ilum = str(self.config_sistema.obter_valor("iluminacao")).lower() in ("ligado", "true", "1") if hasattr(self, "config_sistema") and self.config_sistema else False
-        mult_dano_inim_base = getattr(mods, "dano_inimigos_mult", 1.0) if mods else 1.0
+        forcar_rajada = bool(getattr(mods, "inimigos_ranged_bullet_hell", False) or fogo_cruzado_ranged)
+        novos_inimigos = self.spawner.update(
+            dt=dt,
+            camera_x=self.camera.x,
+            camera_y=self.camera.y,
+            total_inimigos_vivos=total_vivos,
+            view_w=LARGURA_TELA,
+            view_h=ALTURA_TELA,
+            arena_w=self.largura_arena,
+            arena_h=self.altura_arena,
+            hp_mult=hp_inim_mult,
+            vel_mult=vel_inim_mult,
+            permitir_ranged=permitir_ranged,
+            possui_elite_vivo=possui_elite,
+            ninjas_vivos=contagens_taticas["ninja"],
+            fase_onda=fase_onda,
+            gatilho_assault_intro=gatilho_intro,
+            contagens_taticas=contagens_taticas,
+            forcar_rajada_tripla=forcar_rajada,
+        )
+        if fogo_cruzado_ranged:
+            for ni in novos_inimigos:
+                if hasattr(ni, "rajada_tripla"):
+                    ni.rajada_tripla = True
+                if hasattr(ni, "modo_homing"):
+                    ni.modo_homing = True
+        for ni in novos_inimigos:
+            if hasattr(ni, "orientar_para"):
+                ni.orientar_para(centro_jogador_x, centro_jogador_y)
+        self.inimigos.extend(novos_inimigos)
 
+        nivel_max = getattr(getattr(self.jogador, "sistema_xp", None), "nivel_max", 12)
+        ciclos_concluidos = (
+            getattr(self.sistema_musica, "ciclos_assault_concluidos", 0)
+            if hasattr(self, "sistema_musica") and self.sistema_musica is not None
+            else 0
+        )
+        if self.chefe_final is None and not self.boss_cutscene_ativa and not self.boss_grace_period_ativo:
+            qtd_elites_spawn = len(getattr(self.spawner, "bosses_spawnados_indices", set()))
+            if getattr(self.jogador, "nivel", 1) >= nivel_max and getattr(self, "tempo_sobrevivencia", 0.0) >= 185.0:
+                if vel_jogo_mult <= 1.001 or qtd_elites_spawn >= MINIBOSS_CICLOS_RUN or ciclos_concluidos >= MINIBOSS_CICLOS_RUN:
+                    self.iniciar_boss_grace_period()
+            elif not possui_elite and (ciclos_concluidos >= MINIBOSS_CICLOS_RUN or getattr(self.spawner, "tempo_elite", 0.0) >= 195.0):
+                if vel_jogo_mult >= 0.999 or getattr(self, "tempo_sobrevivencia", 0.0) >= 150.0 or getattr(self.jogador, "nivel", 1) >= 10:
+                    self.iniciar_boss_grace_period()
+
+    def _atualizar_ia_inimigos_e_boss_step(
+        self,
+        dt: float,
+        dt_real_step: float,
+        mods,
+        cutscene_congelada: bool,
+        centro_jogador_x: float,
+        centro_jogador_y: float,
+        val_ilum: bool,
+        mult_dano_inim_base: float,
+        bass_energy_frame: float,
+    ) -> bool:
+        """Atualiza IA de inimigos comuns/elites, contato, Geladeira Tsunami e retorna True se venceu."""
         pular_ia_inimigos = (
             getattr(self.jogador, "stutter_freeze_timer", 0.0) > 0.0
             or self.arena_freeze_timer > 0.0
@@ -1526,7 +1519,6 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
             if inimigo == self.chefe_final:
                 continue
             if not pular_ia_inimigos and not cutscene_congelada:
-                # Passo Fantasma (buff_vel_timer > 0): desacelera inimigos muito próximos em 40%
                 if getattr(self.jogador, "buff_vel_timer", 0.0) > 0.0:
                     icx_p = inimigo.x + getattr(inimigo, "largura", 28) / 2.0
                     icy_p = inimigo.y + getattr(inimigo, "altura", 28) / 2.0
@@ -1578,7 +1570,6 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
             if cutscene_congelada:
                 continue
 
-            # Atropelamento (Movimento pelo Mouse ou Controles de Tanque Bulldozer)
             tanque_bulldozer = getattr(self.jogador, "controles_tanque", False) and getattr(self.jogador, "tanque_avancando", False)
             ram_imune_contato = False
             if (getattr(mods, "movimento_ram_collision", False) or tanque_bulldozer) and not getattr(inimigo, "is_elite", False):
@@ -1609,7 +1600,6 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
                             self._registrar_abate_inimigo(inimigo, mods)
                             continue
 
-            # Checa dano de contato com reduções da configuração (Iluminação fora de visão)
             if not ram_imune_contato and inimigo.vivo and colisao_aabb(inimigo.x, inimigo.y, inimigo.largura, inimigo.altura,
                             self.jogador.x, self.jogador.y, self.jogador.largura, self.jogador.altura):
                 if getattr(self.jogador, "em_dash_iframes", False):
@@ -1628,7 +1618,6 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
                     self.jogador.receber_dano(dano_efetivo_contato, causa_morte=tr("ui_geral", "causa_contato_inimigo", nome=nome_inim))
                     inimigo.cooldown_contato_atual = getattr(inimigo, "cooldown_contato_max", 0.4)
                     self.aplicar_shake(6.0, 0.15)
-                    # Casco Eletrostático (buff_resistencia_timer > 0): empurra e dá choque em quem encostar
                     if getattr(self.jogador, "buff_resistencia_timer", 0.0) > 0.0 and not getattr(inimigo, "is_boss", False):
                         icx_c = inimigo.x + getattr(inimigo, "largura", 28) / 2.0
                         icy_c = inimigo.y + getattr(inimigo, "altura", 28) / 2.0
@@ -1643,7 +1632,6 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
 
         self._resolver_fisica_suave_horda(dt, mods, cutscene_congelada, pular_ia_inimigos)
 
-        # Atualização do Chefe Final (Geladeira Tsunami)
         _boss_pode_atualizar = (
             self.chefe_final is not None
             and self.chefe_final.vivo
@@ -1696,7 +1684,6 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
             if shake_boss > 0.0:
                 self.aplicar_shake(shake_boss, 0.35)
 
-        # Condição de vitória: avaliada imediatamente após chefe_final.update(dt) (antes de game_over)
         if self.chefe_final is not None and not self.chefe_final.vivo and not self.vitoria and self.jogador.vivo:
             if not getattr(self.chefe_final, "_abate_contabilizado", False):
                 self.chefe_final._abate_contabilizado = True
@@ -1704,9 +1691,8 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
                 self.pontos += getattr(self.chefe_final, "score_valor", 5000)
             self.vitoria = True
             self._acionar_vitoria()
-            return
+            return True
 
-        # Checa dano de contato com o Chefe Final (sempre que o chefe estiver vivo e em combate)
         if (self.chefe_final is not None and self.chefe_final.vivo
                 and not self.boss_cutscene_ativa and not self.pausado
                 and getattr(self.chefe_final, "estado", "") not in ("morte", ESTADO_MORTE)):
@@ -1727,25 +1713,10 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
                     self.jogador.receber_dano(dano_efetivo_contato, causa_morte=tr("ui_geral", "causa_contato_inimigo", nome=nome_inim))
                     self.chefe_final.cooldown_contato_atual = getattr(self.chefe_final, "cooldown_contato_max", 0.4)
                     self.aplicar_shake(10.0, 0.25)
+        return False
 
-        # =========================================================================
-        # 6. COLISÕES: PROJÉTEIS VS INIMIGOS E DETONAÇÃO DE EXPLOSIVOS
-        # =========================================================================
-        self._atualizar_projeteis_e_colisoes(
-            dt,
-            mods,
-            cutscene_congelada,
-            centro_jogador_x,
-            centro_jogador_y,
-            crit_chance,
-            crit_mult,
-            val_ilum,
-            mult_dano_inim_base,
-        )
-
-        # =========================================================================
-        # 7. SISTEMA DE DROPS E PROGRESSÃO DE XP
-        # =========================================================================
+    def _atualizar_drops_xp_e_scavenger_step(self, dt: float, dt_real_step: float, mods) -> None:
+        """Atualiza drops no chão, coleta pelo jogador, toasts e IA do Scavenger."""
         is_boss_lutando = (self.chefe_final is not None and self.chefe_final.vivo)
         mult_drops = getattr(mods, "drops_valor_mult", 1.0) if mods else 1.0
         mult_xp = getattr(mods, "xp_ganho_mult", 1.0) if mods else 1.0
@@ -1893,7 +1864,6 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
                     "tempo_max": 1.6
                 })
 
-        # Atualiza IA do Scavenger APENAS se a configuração "coleta_inimiga" estiver desbloqueada e ligada
         if (
             self.chefe_final is not None
             and getattr(self.chefe_final, "vivo", False)
@@ -1913,11 +1883,105 @@ class GameplayScene(GameplayCombateMixin, GameplayRenderMixin, BaseScene):
         val_coleta = str(self.config_sistema.obter_valor("coleta_inimiga")).lower() if hasattr(self, "config_sistema") and self.config_sistema else "desligado"
         coleta_ativa = getattr(mods, "coleta_inimiga", False) or (val_coleta in ("ligado", "true", "1"))
         if coleta_ativa:
+            self._scavenger_estava_ativo = True
             self.sistema_scavenger.update(dt, self.inimigos, self.sistema_drops.drops, mover_manualmente=False)
         else:
-            self.sistema_scavenger.desativar(self.inimigos)
+            if (
+                getattr(self, "_scavenger_estava_ativo", False)
+                or self.sistema_scavenger.scavenger_atual is not None
+                or self.sistema_scavenger.drop_alvo is not None
+            ):
+                self.sistema_scavenger.desativar(self.inimigos)
+                self._scavenger_estava_ativo = False
 
-        # Verifica morte do jogador
+    def _executar_passo_simulacao(
+        self,
+        dt: float,
+        dt_real_step: float,
+        dt_real_frame: float,
+        mods,
+        vel_jogo_mult: float,
+        cutscene_congelada: bool,
+        timer_congelado: bool,
+        permitir_eventos_borda: bool,
+        bass_energy_frame: float,
+    ) -> None:
+        if not timer_congelado and not cutscene_congelada:
+            self.tempo_sobrevivencia += dt
+
+        self.sistema_particulas.update(dt)
+
+        if not cutscene_congelada:
+            novos_ecos = []
+            for echo in self.tiros_echo_pendentes:
+                echo["timer"] -= dt
+                if echo["timer"] <= 0.0:
+                    self.projeteis.extend(echo["projeteis"])
+                else:
+                    novos_ecos.append(echo)
+            self.tiros_echo_pendentes = novos_ecos
+
+        if self.chefe_final is not None and not self.chefe_final.vivo and not self.vitoria and self.jogador.vivo:
+            if not getattr(self.chefe_final, "_abate_contabilizado", False):
+                self.chefe_final._abate_contabilizado = True
+                self.abates += 1
+                self.pontos += getattr(self.chefe_final, "score_valor", 5000)
+            self.vitoria = True
+            self._acionar_vitoria()
+            return
+
+        mods = self.config_sistema.obter_modificadores() if hasattr(self, "config_sistema") and self.config_sistema else None
+        self._atualizar_triggers_overclock_step(dt, mods)
+
+        centro_jogador_x = self.jogador.x + self.jogador.largura / 2.0
+        centro_jogador_y = self.jogador.y + self.jogador.altura / 2.0
+
+        crit_chance, crit_mult = 0.0, 2.0
+        if not cutscene_congelada:
+            centro_jogador_x, centro_jogador_y, crit_chance, crit_mult = self._atualizar_jogador_e_drones_step(
+                dt, dt_real_frame, mods, permitir_eventos_borda
+            )
+
+        self._atualizar_hologramas_e_hooks_tick(dt, mods)
+        self._atualizar_spawner_step(dt, mods, vel_jogo_mult, cutscene_congelada, centro_jogador_x, centro_jogador_y)
+
+        self._atualizar_fisica_projeteis(
+            dt,
+            mods,
+            cutscene_congelada,
+            centro_jogador_x,
+            centro_jogador_y,
+        )
+
+        val_ilum = str(self.config_sistema.obter_valor("iluminacao")).lower() in ("ligado", "true", "1") if hasattr(self, "config_sistema") and self.config_sistema else False
+        mult_dano_inim_base = getattr(mods, "dano_inimigos_mult", 1.0) if mods else 1.0
+        if self._atualizar_ia_inimigos_e_boss_step(
+            dt,
+            dt_real_step,
+            mods,
+            cutscene_congelada,
+            centro_jogador_x,
+            centro_jogador_y,
+            val_ilum,
+            mult_dano_inim_base,
+            bass_energy_frame,
+        ):
+            return
+
+        self._atualizar_projeteis_e_colisoes(
+            dt,
+            mods,
+            cutscene_congelada,
+            centro_jogador_x,
+            centro_jogador_y,
+            crit_chance,
+            crit_mult,
+            val_ilum,
+            mult_dano_inim_base,
+        )
+
+        self._atualizar_drops_xp_e_scavenger_step(dt, dt_real_step, mods)
+
         if not self.jogador.vivo:
             if not self.game_over:
                 self.game_over = True

@@ -1,6 +1,5 @@
 """
 Testes de Invariantes — Milestone 3: Golden Rule Inequalities & Balance SSOT
-SSOT: CONFIGURACOES.md, PROJECT.md, architecture_cache.md
 Regra de Ouro:
 "Nenhum consumível / power-up pode conceder atributos permanentes ou ser numericamente
 igual ou superior a um bônus de configuração de gameplay."

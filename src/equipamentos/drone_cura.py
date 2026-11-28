@@ -39,7 +39,7 @@ class DroneCura(DroneBase):
         """
         Atualiza física orbital e pulsa cura de 5 HP a cada 3.0 segundos.
         """
-        super().update(dt, jogador=jogador, *args, **kwargs)
+        super().update(dt, jogador, *args, **kwargs)
         if not self.ativo:
             return
 

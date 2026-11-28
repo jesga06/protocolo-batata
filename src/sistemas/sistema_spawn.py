@@ -90,8 +90,7 @@ class SistemaSpawn:
 
     def obter_arquetipo_elite(self, boss_idx: int) -> tuple[type, str]:
         """
-        Retorna o par (classe_inimigo, nome_boss) correspondente à ordem de chefes da partida,
-        alinhado com o CATALOGO_ARQUITETURAL.md.
+        Retorna o par (classe_inimigo, nome_boss) correspondente à ordem de chefes da partida.
         """
         catalogo = {
             1: (InimigoRapido, t("combate_entidades", "miniboss_impressora_matricial")),

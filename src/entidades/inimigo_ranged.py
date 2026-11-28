@@ -98,8 +98,13 @@ class InimigoRanged(InimigoBase):
             self._vel_alvo_estimada = (vx_est, vy_est)
         self._ultima_pos_alvo = (tx, ty)
 
-        dist = distancia(cx, cy, tx, ty)
-        ux, uy = vetor_direcao(cx, cy, tx, ty)
+        dx = tx - cx
+        dy = ty - cy
+        dist = math.hypot(dx, dy)
+        if dist > 1e-6:
+            ux, uy = dx / dist, dy / dist
+        else:
+            ux, uy = 0.0, 0.0
 
         # Comportamento de Movimentação: stand-off a 280px
         if dist > self.distancia_standoff:

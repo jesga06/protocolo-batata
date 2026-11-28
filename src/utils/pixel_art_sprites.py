@@ -417,10 +417,18 @@ GRID_DROP_CAPSULA = [
 ]
 
 _CACHE_SURFACES: dict[tuple, pygame.Surface] = {}
+_CACHE_DISPLAY_SURFACE = None
 
 
 def _renderizar_grid(grid: list[str], largura_alvo: int, altura_alvo: int, tint: tuple = None) -> pygame.Surface:
     """Converte uma matriz de caracteres em uma pygame.Surface com escalonamento nearest-neighbor exato."""
+    global _CACHE_DISPLAY_SURFACE
+    disp_surf = pygame.display.get_surface() if pygame.display.get_init() else None
+    if disp_surf is not None and disp_surf is not _CACHE_DISPLAY_SURFACE:
+        if _CACHE_DISPLAY_SURFACE is not None:
+            _CACHE_SURFACES.clear()
+        _CACHE_DISPLAY_SURFACE = disp_surf
+
     chave = (id(grid), int(largura_alvo), int(altura_alvo), tint)
     if chave in _CACHE_SURFACES:
         return _CACHE_SURFACES[chave]
@@ -448,6 +456,12 @@ def _renderizar_grid(grid: list[str], largura_alvo: int, altura_alvo: int, tint:
     else:
         final = pygame.transform.scale(base, (max(1, int(largura_alvo)), max(1, int(altura_alvo))))
 
+    if disp_surf is not None:
+        try:
+            final = final.convert_alpha()
+        except pygame.error:
+            pass
+
     _CACHE_SURFACES[chave] = final
     return final
 
@@ -456,6 +470,26 @@ def obter_sprite_batata(largura: int = 32, altura: int = 32, andando: bool = Fal
     """Retorna o sprite em Pixel Art Limpo do Cleiton (Batata)."""
     grid = GRID_BATATA_WALK if (andando and frame % 2 == 1) else GRID_BATATA_IDLE
     return _renderizar_grid(grid, largura, altura)
+
+
+GRID_INIMIGO_NINJA = [
+    ".....OOOOOO.....",
+    "...OOKKKKKKOO...",
+    "..OKKPPPPPPKKO..",
+    "..OKOOOOOOOOOKO.",
+    "..OKOCOCCCCCOCK.",
+    "..OKOOOOOOOOOKO.",
+    "...OOKKKKKKOO...",
+    "..OKKLPKKPLKKO..",
+    ".OKKLPKKKKPLKKO.",
+    ".OCKKKKKKKKKKKO.",
+    ".OCCKKKKKKKKKKO.",
+    "..O.OKKKKKKO.O..",
+    "....OOOOOOOO....",
+    "....OKK..KKO....",
+    "....OKK..KKO....",
+    "....OOO..OOO....",
+]
 
 
 def obter_sprite_inimigo(
@@ -501,24 +535,7 @@ def obter_sprite_inimigo(
         "inimigo_blindado": GRID_INIMIGO_BLINDADO,
         "inimigo_ranged": GRID_INIMIGO_RANGED,
         "inimigo_impressora": GRID_MINIBOSS_IMPRESSORA,
-        "inimigo_ninja": [
-            ".....OOOOOO.....",
-            "...OOKKKKKKOO...",
-            "..OKKPPPPPPKKO..",
-            "..OKOOOOOOOOOKO.",
-            "..OKOCOCCCCCOCK.",
-            "..OKOOOOOOOOOKO.",
-            "...OOKKKKKKOO...",
-            "..OKKLPKKPLKKO..",
-            ".OKKLPKKKKPLKKO.",
-            ".OCKKKKKKKKKKKO.",
-            ".OCCKKKKKKKKKKO.",
-            "..O.OKKKKKKO.O..",
-            "....OOOOOOOO....",
-            "....OKK..KKO....",
-            "....OKK..KKO....",
-            "....OOO..OOO....",
-        ],
+        "inimigo_ninja": GRID_INIMIGO_NINJA,
         "cubo_criogenico": GRID_INIMIGO_BLINDADO,
     }
     grid = mapa_comuns.get(sprite_key, GRID_INIMIGO_PADRAO)

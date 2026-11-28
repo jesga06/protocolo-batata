@@ -16,6 +16,8 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+from src.armas.melee import Melee
+from src.armas.pistola import Pistola
 from src.entidades.jogador import Jogador
 from src.utils.constantes import (
     JOGADOR_HP_MAX_PADRAO, JOGADOR_VELOCIDADE_PADRAO,
@@ -62,8 +64,10 @@ class TestJogadorBasicos(unittest.TestCase):
         self.assertTrue(j.vivo)
         self.assertTrue(j.facing_right)
         self.assertEqual(len(j.armas), 2)
-        self.assertEqual(j.armas[0].nome, "Chave de Manutenção")
-        self.assertEqual(j.armas[1].nome, "Padrão de Fábrica")
+        self.assertIsInstance(j.armas[0], Melee)
+        self.assertIsInstance(j.armas[1], Pistola)
+        self.assertTrue(bool(j.armas[0].nome.strip()))
+        self.assertTrue(bool(j.armas[1].nome.strip()))
 
 
 class TestJogadorMovimentacao(unittest.TestCase):

@@ -1,6 +1,6 @@
 # Protocolo: Batata
 
-Arena shooter 2D top-down em pixel art feito em Python com Pygame-CE e PowerPPlay 2.0. Para detalhes de design, veja o [GDD](docs/GDD_ATUALIZADO.md); para arquitetura e contratos internos, veja o [Catálogo Arquitetural](docs/CATALOGO_ARQUITETURAL.md).
+Arena shooter 2D top-down em pixel art feito em Python com Pygame-CE e PowerPPlay 2.0.
 
 ## Requisitos e dependências
 
@@ -56,7 +56,7 @@ $env:SDL_VIDEODRIVER="dummy"; $env:SDL_AUDIODRIVER="dummy"; python -m unittest d
 - `src/` — código-fonte (`cenas/`, `entidades/`, `armas/`, `equipamentos/`, `sistemas/`, `ui/`, `utils/`).
 - `assets/` — sprites, sons, músicas e arquivos de texto em `assets/locales/`.
 - `data/` — arquivo de progresso local (`save.json`, gerado automaticamente e ignorado no Git).
-- `docs/` — GDD, catálogo de configurações e documentação técnica.
+- `docs/` — Game Design Document (GDD).
 - `tests/` — suíte de testes automatizados (`unittest`).
 
 ## Convenções básicas
@@ -84,4 +84,4 @@ Inicie uma partida e aperte `F1` ou `~` para abrir o menu de debug.
 
     "8-Bits Are Scary" composta por Carl Norén
     Originalmente da Trilha Sonora Oficial do PAYDAY 2 (© Starbreeze AB / OVERKILL Software)
-    Usado nesse jogo não-comercial por motivos de gameplay e ambientação. Todos os direitos a música pertecem aos seus respectivos donos.
+    Usado nesse jogo não-comercial por motivos de gameplay e ambientação. Todos os direitos a música pertencem aos seus respectivos donos.

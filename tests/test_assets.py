@@ -114,7 +114,7 @@ class TestAssetsExistenciaEDimensoes(unittest.TestCase):
 
 
 class TestConstantesEConfiguracoes(unittest.TestCase):
-    """Verifica a integridade do catálogo de configurações conforme CONFIGURACOES.md."""
+    """Verifica a integridade do catálogo de configurações."""
 
     def test_total_configs_gameplay(self):
         self.assertEqual(

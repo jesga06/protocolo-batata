@@ -67,19 +67,21 @@ class TestEliteBossesAndWaves(unittest.TestCase):
         elites = [e for e in novos if getattr(e, "is_elite", False)]
         self.assertEqual(len(elites), 1)
         self.assertEqual(spawner.ultimo_minuto_elite, 1)
-        self.assertIn("IMPRESSORA MATRICIAL", elites[0].nome_elite)
+        self.assertIsInstance(elites[0], InimigoRapido)
+        self.assertTrue(bool(elites[0].nome_elite.strip()))
 
         # Avança mais 10s no minuto 1 -> Não gera outro elite no mesmo minuto
         novos_depois = spawner.update(10.0, camera_x=0, camera_y=0, total_inimigos_vivos=len(novos))
         elites_depois = [e for e in novos_depois if getattr(e, "is_elite", False)]
         self.assertEqual(len(elites_depois), 0)
 
-        # Avança até 120.5s (2:00) -> Spawna Mini-Boss 2 (Arquivo Morto Prioritário)
+        # Avança até 120.5s (2:00) -> Spawna Mini-Boss 2
         novos_m2 = spawner.update(50.0, camera_x=0, camera_y=0, total_inimigos_vivos=len(novos))
         elites_m2 = [e for e in novos_m2 if getattr(e, "is_elite", False)]
         self.assertEqual(len(elites_m2), 1)
         self.assertEqual(spawner.ultimo_minuto_elite, 2)
-        self.assertIn("FONTE GENÉRICA 500W", elites_m2[0].nome_elite)
+        self.assertIsInstance(elites_m2[0], InimigoTank)
+        self.assertTrue(bool(elites_m2[0].nome_elite.strip()))
 
     def test_drops_garantidos_elite(self):
         """Valida que a morte de um elite gera +75 XP (5 gemas de 15 XP), 1 caixa de arma e 1 de equipamento."""

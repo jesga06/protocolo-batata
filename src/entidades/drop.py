@@ -4,6 +4,7 @@ Representa itens e gemas de XP dropados no chão da arena após a derrota de ini
 Possui tempo de vida de 60.0s e período de carência de 10.0s antes de habilitar coleta inimiga (Scavenger).
 """
 
+from collections import OrderedDict
 import math
 import pygame
 from src.utils.constantes import (
@@ -105,6 +106,7 @@ class ItemDrop:
 
     _sprites: dict = {}
     _base_sprite_cache: dict = {}
+    _rotulo_cache: OrderedDict = OrderedDict()
 
     @classmethod
     def _obter_sprite(cls, tipo: str, largura: int, altura: int):
@@ -153,8 +155,8 @@ class ItemDrop:
             if int(self.tempo_decorrido * 8) % 2 == 0:
                 return
 
-        draw_x = camera.transform_x(self.x) if camera else self.x
-        draw_y = camera.transform_y(self.y) if camera else self.y
+        draw_x = self.x - camera.x if camera else self.x
+        draw_y = self.y - camera.y if camera else self.y
 
         # Culling fora da tela / câmera
         largura_tela = getattr(janela, "largura", 1280)
@@ -206,13 +208,23 @@ class ItemDrop:
 
         if self.rotulo:
             try:
-                if not hasattr(self.__class__, "_fonte_rotulo") or self.__class__._fonte_rotulo is None:
-                    self.__class__._fonte_rotulo = pygame.font.SysFont("Arial", 11, bold=True)
-                lbl_surf = self.__class__._fonte_rotulo.render(self.rotulo, True, BRANCO)
-                lbl_rect = lbl_surf.get_rect(centerx=cx, bottom=int(draw_y) - 4)
-                bg_r = lbl_rect.inflate(8, 4)
-                pygame.draw.rect(screen, (15, 20, 30), bg_r, border_radius=3)
-                pygame.draw.rect(screen, cor_fallback, bg_r, width=1, border_radius=3)
-                screen.blit(lbl_surf, lbl_rect)
+                rot_key = (self.rotulo, cor_fallback)
+                badge_surf = self.__class__._rotulo_cache.get(rot_key)
+                if badge_surf is None:
+                    if not hasattr(self.__class__, "_fonte_rotulo") or self.__class__._fonte_rotulo is None:
+                        self.__class__._fonte_rotulo = pygame.font.SysFont("Arial", 11, bold=True)
+                    lbl_surf = self.__class__._fonte_rotulo.render(self.rotulo, True, BRANCO)
+                    bw = lbl_surf.get_width() + 8
+                    bh = lbl_surf.get_height() + 4
+                    badge_surf = pygame.Surface((bw, bh), pygame.SRCALPHA)
+                    pygame.draw.rect(badge_surf, (15, 20, 30), (0, 0, bw, bh), border_radius=3)
+                    pygame.draw.rect(badge_surf, cor_fallback, (0, 0, bw, bh), width=1, border_radius=3)
+                    badge_surf.blit(lbl_surf, (4, 2))
+                    self.__class__._rotulo_cache[rot_key] = badge_surf
+                    if len(self.__class__._rotulo_cache) > 128:
+                        self.__class__._rotulo_cache.popitem(last=False)
+                else:
+                    self.__class__._rotulo_cache.move_to_end(rot_key)
+                screen.blit(badge_surf, (cx - badge_surf.get_width() // 2, int(draw_y) - 2 - badge_surf.get_height()))
             except Exception:
                 pass

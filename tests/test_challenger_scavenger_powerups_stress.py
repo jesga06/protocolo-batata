@@ -1,6 +1,5 @@
 """
 Testes Adversariais e de Stress — Challenger: Scavenger 10s Delay Rule & Power-Ups / Golden Rule
-SSOT: CONFIGURACOES.md, ORIGINAL_REQUEST.md, architecture_cache.md, PROJECT.md
 
 Bateria exaustiva de testes adversariais:
 1. Fronteiras exatas da elegibilidade de Drops para IA Scavenger:

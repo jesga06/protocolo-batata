@@ -6,7 +6,7 @@ enfileiramento gapless (lookahead), spotlight abafado, cortes abruptos e handoff
 
 import os
 import unittest
-import wave
+import pygame
 
 from src.sistemas.sistema_musica import SistemaMusica
 from src.utils.constantes import (
@@ -131,9 +131,15 @@ def _criar_sistema_teste():
 
 
 class TestAssetsMusicaDinamica(unittest.TestCase):
-    """Garante integridade física e paridade exata de frames nos arquivos WAV dinâmicos."""
+    """Garante integridade física e paridade exata de frames nos arquivos de áudio dinâmicos."""
+
+    @staticmethod
+    def _garantir_mixer():
+        if not pygame.mixer.get_init():
+            pygame.mixer.init(frequency=44100, size=-16, channels=2)
 
     def test_chaves_registradas_e_arquivos_existem(self):
+        self._garantir_mixer()
         chaves = [
             "musica_menu",
             "musica_anticipation",
@@ -149,13 +155,18 @@ class TestAssetsMusicaDinamica(unittest.TestCase):
             self.assertIn(chave, ASSET_PATHS)
             caminho = obter_caminho_asset(chave)
             self.assertTrue(os.path.isfile(caminho), f"Arquivo ausente para '{chave}': {caminho}")
-            with wave.open(caminho, "rb") as wav_file:
-                self.assertEqual(wav_file.getframerate(), 44100, f"{chave} deve ser 44100Hz")
-                self.assertEqual(wav_file.getnchannels(), 2, f"{chave} deve ser estéreo (2ch)")
-                self.assertEqual(wav_file.getsampwidth(), 2, f"{chave} deve ser 16-bit PCM")
-                self.assertGreater(wav_file.getnframes(), 0)
+            with open(caminho, "rb") as f_audio:
+                cabecalho = f_audio.read(4)
+            if caminho.lower().endswith(".ogg"):
+                self.assertEqual(cabecalho, b"OggS", f"{chave} deve possuir cabeçalho OggS válido")
+            else:
+                self.assertEqual(cabecalho, b"RIFF", f"{chave} deve possuir cabeçalho RIFF válido")
+            snd = pygame.mixer.Sound(caminho)
+            self.assertGreater(snd.get_length(), 0.0, f"{chave} deve possuir duração > 0s")
+            self.assertGreater(len(snd.get_raw()), 0, f"{chave} deve possuir PCM decodificado > 0 bytes")
 
     def test_paridade_exata_de_frames_normal_e_abafado(self):
+        self._garantir_mixer()
         pares = [
             ("musica_anticipation", "musica_anticipation_muffled"),
             ("musica_hold", "musica_hold_muffled"),
@@ -163,14 +174,18 @@ class TestAssetsMusicaDinamica(unittest.TestCase):
             ("musica_assault", "musica_assault_muffled"),
         ]
         for normal, abafado in pares:
-            with wave.open(obter_caminho_asset(normal), "rb") as wn, wave.open(
-                obter_caminho_asset(abafado), "rb"
-            ) as wm:
-                self.assertEqual(
-                    wn.getnframes(),
-                    wm.getnframes(),
-                    f"Par '{normal}' / '{abafado}' deve ter exatamente o mesmo número de frames!",
-                )
+            sn = pygame.mixer.Sound(obter_caminho_asset(normal))
+            sm = pygame.mixer.Sound(obter_caminho_asset(abafado))
+            self.assertEqual(
+                len(sn.get_raw()),
+                len(sm.get_raw()),
+                f"Par '{normal}' / '{abafado}' deve ter exatamente o mesmo tamanho PCM decodificado!",
+            )
+            self.assertLess(
+                abs(sn.get_length() - sm.get_length()),
+                0.005,
+                f"Par '{normal}' / '{abafado}' deve ter mesma duração (<5ms de deriva)!",
+            )
 
 
 class TestSistemaMusicaFSM(unittest.TestCase):
