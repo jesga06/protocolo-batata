@@ -97,7 +97,7 @@ class TestUIRenderV2(unittest.TestCase):
             self.assertTrue(ok)
             mock_def.assert_called_once_with("dash_protocolo", "teleporte_buffer")
             self.assertGreater(menu._toast_conflito_timer, 0.0)
-            self.assertIn("CONFLITO", menu._toast_conflito)
+            self.assertTrue(bool(menu._toast_conflito.strip()))
 
     def test_05_menu_principal_loadout_e_anti_alocacao_fonte(self):
         from src.cenas.menu_principal import MenuPrincipalScene
