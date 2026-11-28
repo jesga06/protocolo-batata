@@ -2006,6 +2006,285 @@ class GameplayCombateMixin:
                         pol_ef.ativar_surto()
             self.pocas_gelo = [p for p in self.pocas_gelo if p["tempo"] > 0.0]
 
+    def _resolver_colisao_projetil_inimigo_no_jogador(
+        self,
+        proj,
+        mods,
+        efeitos,
+        ctx_combate,
+        centro_jogador_x: float,
+        centro_jogador_y: float,
+        hb_jog_x: float,
+        hb_jog_y: float,
+        val_ilum: bool,
+        mult_dano_inim_base: float,
+    ) -> bool:
+        """Processa colisão de projétil inimigo contra núcleos de Multithreading, graze e jogador. Retorna True para interromper substeps."""
+        if getattr(self.jogador, "vivo", True) and getattr(self.jogador, "multithreading", False) and getattr(self.jogador, "coprocessador_escudo_timer", 0.0) <= 0.0:
+            px_c = proj.x + proj.largura / 2.0
+            py_c = proj.y + proj.altura / 2.0
+            for ang_cop in getattr(self.jogador, "coprocessadores_angulos", [0.0, 3.14159]):
+                cop_x = centro_jogador_x + math.cos(ang_cop) * 34.0
+                cop_y = centro_jogador_y + math.sin(ang_cop) * 34.0
+                if distancia(px_c, py_c, cop_x, cop_y) <= 18.0:
+                    self.jogador.coprocessador_escudo_timer = 4.0
+                    self.sistema_particulas.emitir_faiscas(cop_x, cop_y, cor=(0, 240, 255), qtd=8)
+                    proj.ativo = False
+                    return True
+        if getattr(self.jogador, "vivo", True) and not getattr(proj, "_graze_pol_contado", False) and efeitos is not None:
+            pol_ef = efeitos.obter_efeito("polaridade_invertida")
+            if pol_ef is not None:
+                px_g = proj.x + getattr(proj, "largura", 8) * 0.5
+                py_g = proj.y + getattr(proj, "altura", 8) * 0.5
+                if distancia(px_g, py_g, centro_jogador_x, centro_jogador_y) <= 56.0:
+                    proj._graze_pol_contado = True
+                    pol_ef.ativar_surto()
+        if getattr(self.jogador, "vivo", True) and colisao_aabb(
+            proj.x, proj.y, proj.largura, proj.altura,
+            hb_jog_x, hb_jog_y, self.jogador.largura, self.jogador.altura
+        ):
+            if getattr(self.jogador, "em_dash_iframes", False) and not getattr(proj, "nao_desviavel", False):
+                self._tentar_registrar_just_dodge(origem="projetil", mods=mods)
+                return False
+            mult_dano_inim = mult_dano_inim_base
+            if val_ilum:
+                ox = getattr(proj, "x_origem", proj.x + proj.largura / 2.0)
+                oy = getattr(proj, "y_origem", proj.y + proj.altura / 2.0)
+                dist_vis = distancia(ox, oy, centro_jogador_x, centro_jogador_y)
+                if dist_vis > 195.0:
+                    mult_dano_inim *= getattr(mods, "dano_fora_visao_mult", 0.50)
+            dano_proj = max(1, int(round(proj.dano * mult_dano_inim)))
+            duel_stg = int(getattr(proj, "duel_stage", 0))
+            if duel_stg >= 2:
+                dano_proj = max(1, int(round(dano_proj * (2.2 if duel_stg == 2 else 3.0))))
+                self.jogador.exposed_timer = max(getattr(self.jogador, "exposed_timer", 0.0), 2.0)
+                self.aplicar_shake(14.0, 0.30)
+                self.toasts_coleta.append({
+                    "texto": t("ui_geral", "toast_falha_duelo_parry"),
+                    "cor": VERMELHO_DANO,
+                    "x": centro_jogador_x, "y": self.jogador.y - 26, "tempo": 1.8, "tempo_max": 1.8
+                })
+            self.jogador.receber_dano(dano_proj, causa_morte=t("ui_geral", "causa_projetil_inimigo"))
+            if efeitos is not None and ctx_combate is not None:
+                efeitos.disparar_ao_dano_recebido(ctx_combate, dano_proj, fonte=proj)
+            self.aplicar_shake(6.0, 0.15)
+            proj.ativo = False
+            return True
+        return False
+
+    def _resolver_detonacao_explosiva_projetil(
+        self,
+        proj,
+        mods,
+        efeitos,
+        ctx_combate,
+        grid: SpatialGrid,
+        candidatos_swept,
+        auto_dano: bool,
+        mult_explosivo: float,
+        centro_jogador_x: float,
+        centro_jogador_y: float,
+    ) -> bool:
+        """Processa impacto/expiração de projétil explosivo e sua área de efeito. Retorna True se detonou."""
+        alvo_direto = None
+        detonar = False
+        p_cx = proj.x + proj.largura / 2.0
+        p_cy = proj.y + proj.altura / 2.0
+        r_exp = getattr(proj, "raio_explosao", 80.0)
+
+        lista_cand_exp = candidatos_swept if candidatos_swept is not None else self.inimigos
+        for inimigo in lista_cand_exp:
+            if not inimigo.vivo or getattr(inimigo, "em_fase", False) or getattr(inimigo, "estado", "") in ("morte", ESTADO_MORTE):
+                continue
+            if colisao_aabb(
+                proj.x, proj.y, proj.largura, proj.altura,
+                inimigo.x, inimigo.y, inimigo.largura, inimigo.altura
+            ):
+                alvo_direto = inimigo
+                detonar = True
+                break
+
+        if not detonar and auto_dano and getattr(proj, "dono", "jogador") == "jogador":
+            dist_origem = distancia(proj.x, proj.y, getattr(proj, "x_origem", proj.x), getattr(proj, "y_origem", proj.y))
+            if (dist_origem >= 42.0 or (proj.tempo_vida - proj.tempo_vida_restante > 0.20)) and getattr(self.jogador, "vivo", True):
+                if colisao_aabb(proj.x, proj.y, proj.largura, proj.altura, self.jogador.x, self.jogador.y, self.jogador.largura, self.jogador.altura):
+                    detonar = True
+            if not detonar:
+                drones_exp = list(self.jogador.drones) if (hasattr(self.jogador, "drones") and self.jogador.drones) else ([self.jogador.drone] if getattr(self.jogador, "drone", None) is not None else [])
+                for dr in drones_exp:
+                    if getattr(dr, "ativo", True) and colisao_aabb(proj.x, proj.y, proj.largura, proj.altura, dr.x, dr.y, dr.largura, dr.altura):
+                        detonar = True
+                        break
+
+        if not (detonar or proj.tempo_vida_restante <= 0.0 or getattr(proj, "requer_detonacao_ao_expirar", False)):
+            return False
+
+        proj.ativo = False
+        proj.requer_detonacao_ao_expirar = False
+        if hasattr(self, "sistema_audio") and self.sistema_audio is not None and hasattr(self.sistema_audio, "tocar_sfx"):
+            self.sistema_audio.tocar_sfx("sfx_explosao", pitch_aleatorio=True)
+        self.sistema_particulas.emitir_onda_choque(p_cx, p_cy, raio_max=r_exp)
+        self.sistema_particulas.emitir_debris(p_cx, p_cy, cor=(255, 140, 40), qtd=12)
+        if hasattr(self.sistema_particulas, "adicionar_marca_queimadura"):
+            self.sistema_particulas.adicionar_marca_queimadura(p_cx, p_cy, raio=min(55.0, float(r_exp) * 0.65))
+        self.aplicar_shake(10.0, 0.25)
+
+        if getattr(proj, "chao_em_chamas", False):
+            self.zonas_fogo.append({
+                "x": p_cx,
+                "y": p_cy,
+                "raio": 72.0,
+                "tempo": 2.5,
+                "tempo_max": 2.5,
+                "tick": 0.0
+            })
+
+        if getattr(proj, "fragmentar", False):
+            for i_frag in range(3):
+                ang_f = i_frag * (2.0 * math.pi / 3.0) + 0.4
+                fx = p_cx + math.cos(ang_f) * 42.0
+                fy = p_cy + math.sin(ang_f) * 42.0
+                self.sistema_particulas.emitir_onda_choque(fx, fy, raio_max=38.0, cor=LARANJA_ALERTA)
+                for inim_fr in grid.consultar_raio(fx, fy, 45.0):
+                    if getattr(inim_fr, "vivo", True) and not getattr(inim_fr, "em_fase", False):
+                        dx_fr = (inim_fr.x + getattr(inim_fr, "largura", 28) / 2.0) - fx
+                        dy_fr = (inim_fr.y + getattr(inim_fr, "altura", 28) / 2.0) - fy
+                        if dx_fr * dx_fr + dy_fr * dy_fr <= 2025.0:
+                            inim_fr.receber_dano(15)
+                            if not inim_fr.vivo:
+                                self._registrar_abate_inimigo(inim_fr, mods)
+
+        if getattr(mods, "screen_shake_stagger", False):
+            for inim_st in grid.consultar_raio(p_cx, p_cy, 140.0):
+                if not inim_st.vivo or inim_st is self.chefe_final or getattr(inim_st, "is_boss", False):
+                    continue
+                st_cx = inim_st.x + getattr(inim_st, "largura", 28) / 2.0
+                st_cy = inim_st.y + getattr(inim_st, "altura", 28) / 2.0
+                if distancia(st_cx, st_cy, p_cx, p_cy) < 140.0:
+                    dir_st_x, dir_st_y = vetor_direcao(p_cx, p_cy, st_cx, st_cy)
+                    inim_st.x += dir_st_x * 22.0
+                    inim_st.y += dir_st_y * 22.0
+                    self._clamp_entidade_arena(inim_st)
+                    grid.atualizar(inim_st)
+                    inim_st.slow_timer = max(getattr(inim_st, "slow_timer", 0.0), 1.5)
+                    inim_st.slow_fator = 0.50
+                    inim_st.cooldown_contato_atual = max(getattr(inim_st, "cooldown_contato_atual", 0.0), 0.6)
+
+        candidatos_exp = grid.consultar_raio(p_cx, p_cy, r_exp)
+        if alvo_direto is not None and alvo_direto not in candidatos_exp:
+            candidatos_exp.append(alvo_direto)
+        hp_antes_map = {id(e): getattr(e, "hp", 0) for e in candidatos_exp if getattr(e, "vivo", True)}
+        afetados = proj.explodir(
+            candidatos_exp,
+            jogador=self.jogador,
+            config_sistema=self.config_sistema,
+            mult_dano_explosivo=mult_explosivo,
+            alvo_direto=alvo_direto
+        )
+
+        if getattr(mods, "fogo_amigo_rocket_jump", False) and distancia(p_cx, p_cy, centro_jogador_x, centro_jogador_y) < r_exp:
+            dir_rj_x, dir_rj_y = vetor_direcao(p_cx, p_cy, centro_jogador_x, centro_jogador_y)
+            if hasattr(self.jogador, "aplicar_knockback"):
+                self.jogador.aplicar_knockback(dir_rj_x, dir_rj_y, forca=420.0)
+                self.sistema_particulas.emitir_faiscas(centro_jogador_x, centro_jogador_y, dir_x=dir_rj_x, dir_y=dir_rj_y, cor=(255, 190, 90), qtd=8)
+            else:
+                self.jogador.x += dir_rj_x * 48.0
+                self.jogador.y += dir_rj_y * 48.0
+                self._clamp_entidade_arena(self.jogador)
+
+        origem_abate_exp = "drone" if getattr(proj, "origem_drone", False) else "arma"
+        for inim in afetados:
+            self._processar_eventos_blindagem(inim)
+            dano_base_exp = int(getattr(proj, "dano", 35) * mult_explosivo)
+            dano_prev = dano_base_exp * 2 if (inim is alvo_direto) else dano_base_exp
+            hp_ant = hp_antes_map.get(id(inim))
+            dano_exp = max(0, int(hp_ant - getattr(inim, "hp", 0))) if hp_ant is not None and hp_ant > getattr(inim, "hp", 0) else dano_prev
+            is_crit_exp = (inim is alvo_direto)
+            self.dano_total_causado += dano_exp
+            if efeitos is not None and ctx_combate is not None:
+                res_exp = efeitos.disparar_ao_impacto(ctx_combate, inim, dano_exp, fonte=proj)
+                self._aplicar_efeitos_pos_impacto(res_exp, inim, mods)
+            if hasattr(self, "config_sistema") and str(self.config_sistema.obter_valor("damage_numbers")).lower() in ("ligado", "true", "1"):
+                self.sistema_particulas.emitir_texto_dano(
+                    inim.x + getattr(inim, "largura", 28) / 2.0,
+                    inim.y,
+                    dano_exp,
+                    critico=is_crit_exp
+                )
+            if is_crit_exp:
+                self._aplicar_overvolt_chain(inim, dano_exp, mods)
+            if not inim.vivo:
+                self._registrar_abate_inimigo(inim, mods, origem=origem_abate_exp)
+        return True
+
+    def _resolver_splash_parry_projetil(self, proj, inimigo_direto, dano_final: int, mods, grid: SpatialGrid) -> None:
+        """Processa detonação em área (AoE) de projétil refletido por Parry."""
+        p_cx_parry = proj.x + proj.largura / 2.0
+        p_cy_parry = proj.y + proj.altura / 2.0
+        r_parry_exp = float(getattr(proj, "raio_explosao", 90.0))
+        splash_mult = float(getattr(proj, "splash_mult", 0.75))
+        dano_splash = max(1, int(round(dano_final * splash_mult)))
+        self.sistema_particulas.emitir_onda_choque(p_cx_parry, p_cy_parry, raio_max=r_parry_exp, cor=DOURADO)
+        if hasattr(self.sistema_particulas, "adicionar_marca_queimadura"):
+            self.sistema_particulas.adicionar_marca_queimadura(p_cx_parry, p_cy_parry, raio=45.0)
+        self.aplicar_shake(8.0, 0.18)
+        for inim_sp in grid.consultar_raio(p_cx_parry, p_cy_parry, r_parry_exp):
+            if inim_sp is inimigo_direto or not getattr(inim_sp, "vivo", True):
+                continue
+            if getattr(inim_sp, "em_fase", False) or getattr(inim_sp, "estado", "") in ("morte", ESTADO_MORTE):
+                continue
+            sp_cx = inim_sp.x + getattr(inim_sp, "largura", 28) / 2.0
+            sp_cy = inim_sp.y + getattr(inim_sp, "altura", 28) / 2.0
+            if distancia(p_cx_parry, p_cy_parry, sp_cx, sp_cy) <= r_parry_exp:
+                ret_sp = inim_sp.receber_dano(
+                    dano_splash,
+                    origem_x=p_cx_parry,
+                    origem_y=p_cy_parry,
+                    dir_ataque=vetor_direcao(p_cx_parry, p_cy_parry, sp_cx, sp_cy),
+                    quebra_blindagem=True,
+                )
+                self._processar_eventos_blindagem(inim_sp)
+                dano_sp_ef = int(ret_sp) if isinstance(ret_sp, (int, float)) else dano_splash
+                self.dano_total_causado += dano_sp_ef
+                if hasattr(self, "config_sistema") and str(self.config_sistema.obter_valor("damage_numbers")).lower() in ("ligado", "true", "1"):
+                    self.sistema_particulas.emitir_texto_dano(sp_cx, inim_sp.y, dano_sp_ef, critico=False)
+                if not inim_sp.vivo:
+                    self._registrar_abate_inimigo(inim_sp, mods)
+
+    def _resolver_fogo_amigo_balistico(self, proj) -> bool:
+        """Processa fogo amigo balístico contra o jogador e drones companheiros. Retorna True se proj foi desativado."""
+        dist_origem = distancia(proj.x, proj.y, getattr(proj, "x_origem", proj.x), getattr(proj, "y_origem", proj.y))
+        if dist_origem >= 42.0 or (proj.tempo_vida - proj.tempo_vida_restante > 0.20):
+            if colisao_aabb(proj.x, proj.y, proj.largura, proj.altura, self.jogador.x, self.jogador.y, self.jogador.largura, self.jogador.altura):
+                if getattr(proj, "perfurante", False):
+                    if not hasattr(proj, "alvos_atingidos"):
+                        proj.alvos_atingidos = set()
+                    if "jogador" not in proj.alvos_atingidos:
+                        proj.alvos_atingidos.add("jogador")
+                        self.jogador.receber_dano(proj.dano, causa_morte=t("ui_geral", "causa_fogo_amigo_proprio"))
+                        self.aplicar_shake(6.0, 0.15)
+                else:
+                    self.jogador.receber_dano(proj.dano, causa_morte=t("ui_geral", "causa_fogo_amigo_proprio"))
+                    self.aplicar_shake(6.0, 0.15)
+                    proj.ativo = False
+                    return True
+
+        if getattr(proj, "sprite_key", "") != "projetil_drone" or dist_origem >= 28.0:
+            drones_list = []
+            if hasattr(self.jogador, "drones") and self.jogador.drones:
+                drones_list = list(self.jogador.drones)
+            elif getattr(self.jogador, "drone", None) is not None:
+                drones_list = [self.jogador.drone]
+
+            for dr in drones_list:
+                if getattr(dr, "ativo", True):
+                    if colisao_aabb(proj.x, proj.y, proj.largura, proj.altura, dr.x, dr.y, dr.largura, dr.altura):
+                        dr.receber_dano(proj.dano)
+                        if not getattr(proj, "perfurante", False):
+                            proj.ativo = False
+                            return True
+        return not proj.ativo
+
     def _atualizar_projeteis_e_colisoes(
         self,
         dt: float,
@@ -2090,196 +2369,21 @@ class GameplayCombateMixin:
                 proj.x = sub_x
                 proj.y = sub_y
 
-                # Projéteis de inimigos podem ser bloqueados por núcleos de Multithreading (1 a cada 4s) ou causam dano ao jogador
                 if getattr(proj, "dono", "jogador") == "inimigo":
-                    if getattr(self.jogador, "vivo", True) and getattr(self.jogador, "multithreading", False) and getattr(self.jogador, "coprocessador_escudo_timer", 0.0) <= 0.0:
-                        px_c = proj.x + proj.largura / 2.0
-                        py_c = proj.y + proj.altura / 2.0
-                        bloqueado_cop = False
-                        for ang_cop in getattr(self.jogador, "coprocessadores_angulos", [0.0, 3.14159]):
-                            cop_x = centro_jogador_x + math.cos(ang_cop) * 34.0
-                            cop_y = centro_jogador_y + math.sin(ang_cop) * 34.0
-                            if distancia(px_c, py_c, cop_x, cop_y) <= 18.0:
-                                self.jogador.coprocessador_escudo_timer = 4.0
-                                self.sistema_particulas.emitir_faiscas(cop_x, cop_y, cor=(0, 240, 255), qtd=8)
-                                proj.ativo = False
-                                bloqueado_cop = True
-                                break
-                        if bloqueado_cop:
-                            break
-                    if getattr(self.jogador, "vivo", True) and not getattr(proj, "_graze_pol_contado", False) and efeitos is not None:
-                        pol_ef = efeitos.obter_efeito("polaridade_invertida")
-                        if pol_ef is not None:
-                            px_g = proj.x + getattr(proj, "largura", 8) * 0.5
-                            py_g = proj.y + getattr(proj, "altura", 8) * 0.5
-                            if distancia(px_g, py_g, centro_jogador_x, centro_jogador_y) <= 56.0:
-                                proj._graze_pol_contado = True
-                                pol_ef.ativar_surto()
-                    if getattr(self.jogador, "vivo", True) and colisao_aabb(
-                        proj.x, proj.y, proj.largura, proj.altura,
-                        hb_jog_x, hb_jog_y, self.jogador.largura, self.jogador.altura
+                    if self._resolver_colisao_projetil_inimigo_no_jogador(
+                        proj, mods, efeitos, ctx_combate,
+                        centro_jogador_x, centro_jogador_y,
+                        hb_jog_x, hb_jog_y, val_ilum, mult_dano_inim_base,
                     ):
-                        if getattr(self.jogador, "em_dash_iframes", False) and not getattr(proj, "nao_desviavel", False):
-                            self._tentar_registrar_just_dodge(origem="projetil", mods=mods)
-                            continue
-                        mult_dano_inim = mult_dano_inim_base
-                        if val_ilum:
-                            ox = getattr(proj, "x_origem", proj.x + proj.largura / 2.0)
-                            oy = getattr(proj, "y_origem", proj.y + proj.altura / 2.0)
-                            dist_vis = distancia(ox, oy, centro_jogador_x, centro_jogador_y)
-                            if dist_vis > 195.0:
-                                mult_dano_inim *= getattr(mods, "dano_fora_visao_mult", 0.50)
-                        dano_proj = max(1, int(round(proj.dano * mult_dano_inim)))
-                        duel_stg = int(getattr(proj, "duel_stage", 0))
-                        if duel_stg >= 2:
-                            dano_proj = max(1, int(round(dano_proj * (2.2 if duel_stg == 2 else 3.0))))
-                            self.jogador.exposed_timer = max(getattr(self.jogador, "exposed_timer", 0.0), 2.0)
-                            self.aplicar_shake(14.0, 0.30)
-                            self.toasts_coleta.append({
-                                "texto": t("ui_geral", "toast_falha_duelo_parry"),
-                                "cor": VERMELHO_DANO,
-                                "x": centro_jogador_x, "y": self.jogador.y - 26, "tempo": 1.8, "tempo_max": 1.8
-                            })
-                        self.jogador.receber_dano(dano_proj, causa_morte=t("ui_geral", "causa_projetil_inimigo"))
-                        if efeitos is not None and ctx_combate is not None:
-                            efeitos.disparar_ao_dano_recebido(ctx_combate, dano_proj, fonte=proj)
-                        self.aplicar_shake(6.0, 0.15)
-                        proj.ativo = False
                         break
                     continue
 
                 if getattr(proj, "explosivo", False):
-                    alvo_direto = None
-                    detonar = False
-                    p_cx = proj.x + proj.largura / 2.0
-                    p_cy = proj.y + proj.altura / 2.0
-                    r_exp = getattr(proj, "raio_explosao", 80.0)
-
-                    lista_cand_exp = candidatos_swept if candidatos_swept is not None else self.inimigos
-                    for inimigo in lista_cand_exp:
-                        if not inimigo.vivo or getattr(inimigo, "em_fase", False) or getattr(inimigo, "estado", "") in ("morte", ESTADO_MORTE):
-                            continue
-                        if colisao_aabb(
-                            proj.x, proj.y, proj.largura, proj.altura,
-                            inimigo.x, inimigo.y, inimigo.largura, inimigo.altura
-                        ):
-                            alvo_direto = inimigo
-                            detonar = True
-                            break
-
-                    if not detonar and auto_dano and getattr(proj, "dono", "jogador") == "jogador":
-                        dist_origem = distancia(proj.x, proj.y, getattr(proj, "x_origem", proj.x), getattr(proj, "y_origem", proj.y))
-                        if (dist_origem >= 42.0 or (proj.tempo_vida - proj.tempo_vida_restante > 0.20)) and getattr(self.jogador, "vivo", True):
-                            if colisao_aabb(proj.x, proj.y, proj.largura, proj.altura, self.jogador.x, self.jogador.y, self.jogador.largura, self.jogador.altura):
-                                detonar = True
-                        if not detonar:
-                            drones_exp = list(self.jogador.drones) if (hasattr(self.jogador, "drones") and self.jogador.drones) else ([self.jogador.drone] if getattr(self.jogador, "drone", None) is not None else [])
-                            for dr in drones_exp:
-                                if getattr(dr, "ativo", True) and colisao_aabb(proj.x, proj.y, proj.largura, proj.altura, dr.x, dr.y, dr.largura, dr.altura):
-                                    detonar = True
-                                    break
-
-                    if detonar or proj.tempo_vida_restante <= 0.0 or getattr(proj, "requer_detonacao_ao_expirar", False):
-                        proj.ativo = False
-                        proj.requer_detonacao_ao_expirar = False
-                        if hasattr(self, "sistema_audio") and self.sistema_audio is not None and hasattr(self.sistema_audio, "tocar_sfx"):
-                            self.sistema_audio.tocar_sfx("sfx_explosao", pitch_aleatorio=True)
-                        self.sistema_particulas.emitir_onda_choque(p_cx, p_cy, raio_max=r_exp)
-                        self.sistema_particulas.emitir_debris(p_cx, p_cy, cor=(255, 140, 40), qtd=12)
-                        if hasattr(self.sistema_particulas, "adicionar_marca_queimadura"):
-                            self.sistema_particulas.adicionar_marca_queimadura(p_cx, p_cy, raio=min(55.0, float(r_exp) * 0.65))
-                        self.aplicar_shake(10.0, 0.25)
-
-                        # Lança-Foguetes: Zona de chão em chamas por 2.5s
-                        if getattr(proj, "chao_em_chamas", False):
-                            self.zonas_fogo.append({
-                                "x": p_cx,
-                                "y": p_cy,
-                                "raio": 72.0,
-                                "tempo": 2.5,
-                                "tempo_max": 2.5,
-                                "tick": 0.0
-                            })
-
-                        # Lança-Granadas: 3 sub-explosões de fragmentação
-                        if getattr(proj, "fragmentar", False):
-                            for i_frag in range(3):
-                                ang_f = i_frag * (2.0 * math.pi / 3.0) + 0.4
-                                fx = p_cx + math.cos(ang_f) * 42.0
-                                fy = p_cy + math.sin(ang_f) * 42.0
-                                self.sistema_particulas.emitir_onda_choque(fx, fy, raio_max=38.0, cor=LARANJA_ALERTA)
-                                for inim_fr in grid.consultar_raio(fx, fy, 45.0):
-                                    if getattr(inim_fr, "vivo", True) and not getattr(inim_fr, "em_fase", False):
-                                        dx_fr = (inim_fr.x + getattr(inim_fr, "largura", 28) / 2.0) - fx
-                                        dy_fr = (inim_fr.y + getattr(inim_fr, "altura", 28) / 2.0) - fy
-                                        if dx_fr * dx_fr + dy_fr * dy_fr <= 2025.0:
-                                            inim_fr.receber_dano(15)
-                                            if not inim_fr.vivo:
-                                                self._registrar_abate_inimigo(inim_fr, mods)
-
-                        # Onda de Choque (Tremor de Tela Ligado): tropeço/slow em inimigos próximos (sem empurrar Boss)
-                        if getattr(mods, "screen_shake_stagger", False):
-                            for inim_st in grid.consultar_raio(p_cx, p_cy, 140.0):
-                                if not inim_st.vivo or inim_st is self.chefe_final or getattr(inim_st, "is_boss", False):
-                                    continue
-                                st_cx = inim_st.x + getattr(inim_st, "largura", 28) / 2.0
-                                st_cy = inim_st.y + getattr(inim_st, "altura", 28) / 2.0
-                                if distancia(st_cx, st_cy, p_cx, p_cy) < 140.0:
-                                    dir_st_x, dir_st_y = vetor_direcao(p_cx, p_cy, st_cx, st_cy)
-                                    inim_st.x += dir_st_x * 22.0
-                                    inim_st.y += dir_st_y * 22.0
-                                    self._clamp_entidade_arena(inim_st)
-                                    grid.atualizar(inim_st)
-                                    inim_st.slow_timer = max(getattr(inim_st, "slow_timer", 0.0), 1.5)
-                                    inim_st.slow_fator = 0.50
-                                    inim_st.cooldown_contato_atual = max(getattr(inim_st, "cooldown_contato_atual", 0.0), 0.6)
-
-                        candidatos_exp = grid.consultar_raio(p_cx, p_cy, r_exp)
-                        if alvo_direto is not None and alvo_direto not in candidatos_exp:
-                            candidatos_exp.append(alvo_direto)
-                        hp_antes_map = {id(e): getattr(e, "hp", 0) for e in candidatos_exp if getattr(e, "vivo", True)}
-                        afetados = proj.explodir(
-                            candidatos_exp,
-                            jogador=self.jogador,
-                            config_sistema=self.config_sistema,
-                            mult_dano_explosivo=mult_explosivo,
-                            alvo_direto=alvo_direto
-                        )
-
-                        # Rocket-Jump (Fogo Amigo Ligado) com animação suave de knockback
-                        if getattr(mods, "fogo_amigo_rocket_jump", False) and distancia(p_cx, p_cy, centro_jogador_x, centro_jogador_y) < r_exp:
-                            dir_rj_x, dir_rj_y = vetor_direcao(p_cx, p_cy, centro_jogador_x, centro_jogador_y)
-                            if hasattr(self.jogador, "aplicar_knockback"):
-                                self.jogador.aplicar_knockback(dir_rj_x, dir_rj_y, forca=420.0)
-                                self.sistema_particulas.emitir_faiscas(centro_jogador_x, centro_jogador_y, dir_x=dir_rj_x, dir_y=dir_rj_y, cor=(255, 190, 90), qtd=8)
-                            else:
-                                self.jogador.x += dir_rj_x * 48.0
-                                self.jogador.y += dir_rj_y * 48.0
-                                self._clamp_entidade_arena(self.jogador)
-
-                        origem_abate_exp = "drone" if getattr(proj, "origem_drone", False) else "arma"
-                        for inim in afetados:
-                            self._processar_eventos_blindagem(inim)
-                            dano_base_exp = int(getattr(proj, "dano", 35) * mult_explosivo)
-                            dano_prev = dano_base_exp * 2 if (inim is alvo_direto) else dano_base_exp
-                            hp_ant = hp_antes_map.get(id(inim))
-                            dano_exp = max(0, int(hp_ant - getattr(inim, "hp", 0))) if hp_ant is not None and hp_ant > getattr(inim, "hp", 0) else dano_prev
-                            is_crit_exp = (inim is alvo_direto)
-                            self.dano_total_causado += dano_exp
-                            if efeitos is not None and ctx_combate is not None:
-                                res_exp = efeitos.disparar_ao_impacto(ctx_combate, inim, dano_exp, fonte=proj)
-                                self._aplicar_efeitos_pos_impacto(res_exp, inim, mods)
-                            if hasattr(self, "config_sistema") and str(self.config_sistema.obter_valor("damage_numbers")).lower() in ("ligado", "true", "1"):
-                                self.sistema_particulas.emitir_texto_dano(
-                                    inim.x + getattr(inim, "largura", 28) / 2.0,
-                                    inim.y,
-                                    dano_exp,
-                                    critico=is_crit_exp
-                                )
-                            if is_crit_exp:
-                                self._aplicar_overvolt_chain(inim, dano_exp, mods)
-                            if not inim.vivo:
-                                self._registrar_abate_inimigo(inim, mods, origem=origem_abate_exp)
+                    if self._resolver_detonacao_explosiva_projetil(
+                        proj, mods, efeitos, ctx_combate, grid,
+                        candidatos_swept, auto_dano, mult_explosivo,
+                        centro_jogador_x, centro_jogador_y,
+                    ):
                         break
                 else:
                     lista_cand_bal = candidatos_swept if candidatos_swept is not None else self.inimigos
@@ -2345,7 +2449,6 @@ class GameplayCombateMixin:
                             dx_k, dy_k = getattr(proj, "dir_x", 0.0), getattr(proj, "dir_y", 0.0)
                             deslocou_inim = False
 
-                            # Knockback individual por pellet (Escopeta / Drone de Combate)
                             kb_proj = float(getattr(proj, "knockback_forca", 0.0))
                             if kb_proj > 0.0 and inimigo is not self.chefe_final and not getattr(inimigo, "is_boss", False):
                                 inimigo.x += dx_k * (kb_proj * 0.45)
@@ -2353,7 +2456,6 @@ class GameplayCombateMixin:
                                 self._clamp_entidade_arena(inimigo)
                                 deslocou_inim = True
 
-                            # Números de Dano (Texto com Peso): Empurrão leve no inimigo (exceto Boss)
                             if getattr(mods, "damage_numbers_knockback", False) and inimigo is not self.chefe_final and not getattr(inimigo, "is_boss", False):
                                 if dx_k != 0.0 or dy_k != 0.0:
                                     inimigo.x += dx_k * 3.5
@@ -2361,7 +2463,6 @@ class GameplayCombateMixin:
                                     self._clamp_entidade_arena(inimigo)
                                     deslocou_inim = True
 
-                            # Tremor de Tela (screen_shake_stagger): estendido para tiros balísticos (exceto Boss)
                             if getattr(mods, "screen_shake_stagger", False) and inimigo is not self.chefe_final and not getattr(inimigo, "is_boss", False):
                                 if dx_k != 0.0 or dy_k != 0.0:
                                     inimigo.x += dx_k * 2.5
@@ -2423,43 +2524,11 @@ class GameplayCombateMixin:
                                     critico=is_crit
                                 )
 
-                            # Overvolt (Tensão Crítica): Faíscas elétricas em cadeia em acertos críticos
                             if is_crit:
                                 self._aplicar_overvolt_chain(inimigo, dano_efetivo_b, mods)
 
-                            # Projétil refletido por Parry: detona em AoE 90px (75% splash) + onda de choque + marca de queimadura
                             if getattr(proj, "refletido_parry", False):
-                                p_cx_parry = proj.x + proj.largura / 2.0
-                                p_cy_parry = proj.y + proj.altura / 2.0
-                                r_parry_exp = float(getattr(proj, "raio_explosao", 90.0))
-                                splash_mult = float(getattr(proj, "splash_mult", 0.75))
-                                dano_splash = max(1, int(round(dano_final * splash_mult)))
-                                self.sistema_particulas.emitir_onda_choque(p_cx_parry, p_cy_parry, raio_max=r_parry_exp, cor=DOURADO)
-                                if hasattr(self.sistema_particulas, "adicionar_marca_queimadura"):
-                                    self.sistema_particulas.adicionar_marca_queimadura(p_cx_parry, p_cy_parry, raio=45.0)
-                                self.aplicar_shake(8.0, 0.18)
-                                for inim_sp in grid.consultar_raio(p_cx_parry, p_cy_parry, r_parry_exp):
-                                    if inim_sp is inimigo or not getattr(inim_sp, "vivo", True):
-                                        continue
-                                    if getattr(inim_sp, "em_fase", False) or getattr(inim_sp, "estado", "") in ("morte", ESTADO_MORTE):
-                                        continue
-                                    sp_cx = inim_sp.x + getattr(inim_sp, "largura", 28) / 2.0
-                                    sp_cy = inim_sp.y + getattr(inim_sp, "altura", 28) / 2.0
-                                    if distancia(p_cx_parry, p_cy_parry, sp_cx, sp_cy) <= r_parry_exp:
-                                        ret_sp = inim_sp.receber_dano(
-                                            dano_splash,
-                                            origem_x=p_cx_parry,
-                                            origem_y=p_cy_parry,
-                                            dir_ataque=vetor_direcao(p_cx_parry, p_cy_parry, sp_cx, sp_cy),
-                                            quebra_blindagem=True,
-                                        )
-                                        self._processar_eventos_blindagem(inim_sp)
-                                        dano_sp_ef = int(ret_sp) if isinstance(ret_sp, (int, float)) else dano_splash
-                                        self.dano_total_causado += dano_sp_ef
-                                        if hasattr(self, "config_sistema") and str(self.config_sistema.obter_valor("damage_numbers")).lower() in ("ligado", "true", "1"):
-                                            self.sistema_particulas.emitir_texto_dano(sp_cx, inim_sp.y, dano_sp_ef, critico=False)
-                                        if not inim_sp.vivo:
-                                            self._registrar_abate_inimigo(inim_sp, mods)
+                                self._resolver_splash_parry_projetil(proj, inimigo, dano_final, mods, grid)
 
                             if not inimigo.vivo:
                                 origem_abate = "drone" if getattr(proj, "origem_drone", False) else "arma"
@@ -2471,47 +2540,14 @@ class GameplayCombateMixin:
                     if not proj.ativo:
                         break
 
-                # Fogo Amigo balístico para projéteis do jogador (após carência >= 42px para o jogador e >= 48px para drones)
                 if auto_dano and proj.ativo and getattr(proj, "dono", "jogador") == "jogador":
-                    dist_origem = distancia(proj.x, proj.y, getattr(proj, "x_origem", proj.x), getattr(proj, "y_origem", proj.y))
-                    if dist_origem >= 42.0 or (proj.tempo_vida - proj.tempo_vida_restante > 0.20):
-                        if colisao_aabb(proj.x, proj.y, proj.largura, proj.altura, self.jogador.x, self.jogador.y, self.jogador.largura, self.jogador.altura):
-                            if getattr(proj, "perfurante", False):
-                                if not hasattr(proj, "alvos_atingidos"):
-                                    proj.alvos_atingidos = set()
-                                if "jogador" not in proj.alvos_atingidos:
-                                    proj.alvos_atingidos.add("jogador")
-                                    self.jogador.receber_dano(proj.dano, causa_morte=t("ui_geral", "causa_fogo_amigo_proprio"))
-                                    self.aplicar_shake(6.0, 0.15)
-                            else:
-                                self.jogador.receber_dano(proj.dano, causa_morte=t("ui_geral", "causa_fogo_amigo_proprio"))
-                                self.aplicar_shake(6.0, 0.15)
-                                proj.ativo = False
-                                break
-
-                    # Destruição de drones companheiros por fogo amigo (evitando auto-colisão do próprio DroneCombate no spawn)
-                    if getattr(proj, "sprite_key", "") != "projetil_drone" or dist_origem >= 28.0:
-                        drones_list = []
-                        if hasattr(self.jogador, "drones") and self.jogador.drones:
-                            drones_list = list(self.jogador.drones)
-                        elif getattr(self.jogador, "drone", None) is not None:
-                            drones_list = [self.jogador.drone]
-
-                        for dr in drones_list:
-                            if getattr(dr, "ativo", True):
-                                if colisao_aabb(proj.x, proj.y, proj.largura, proj.altura, dr.x, dr.y, dr.largura, dr.altura):
-                                    dr.receber_dano(proj.dano)
-                                    if not getattr(proj, "perfurante", False):
-                                        proj.ativo = False
-                                        break
-                    if not proj.ativo:
+                    if self._resolver_fogo_amigo_balistico(proj):
                         break
 
             if proj.ativo:
                 proj.x = x_fim
                 proj.y = y_fim
 
-        # Limpeza de entidades destruídas / inativas
         if any(not p.ativo for p in self.projeteis):
             self.projeteis = [p for p in self.projeteis if p.ativo]
         if any(not e.vivo for e in self.inimigos):
