@@ -1,6 +1,5 @@
 """
 Testes Unitários do Backend de Configurações (R3) — Protocolo: Batata
-SSOT: CONFIGURACOES.md
 Valida o catálogo de 20 configs de gameplay + 5 configs de sistema,
 a regra fundamental de neutralidade antes do desbloqueio,
 o empilhamento multiplicativo puro de atributos e a persistência.

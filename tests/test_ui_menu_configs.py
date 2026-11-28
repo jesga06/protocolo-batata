@@ -1,6 +1,5 @@
 """
 Testes Unitários do Menu de Configurações (Phase 4 UI / R2) — Protocolo: Batata
-SSOT: CONFIGURACOES.md, s5.md
 Valida:
 - Abertura e fechamento via botão de engrenagem, tecla ESC e tecla C.
 - Navegação entre Aba 1 (Gameplay) e Aba 2 (Sistema & Acessibilidade).

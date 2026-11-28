@@ -1,6 +1,5 @@
 """
 Testes Adversariais e de Estresse — Protocolo: Batata
-SSOT: CONFIGURACOES.md, PROJECT.md, architecture_cache.md
 Empirical Challenger: 20 Gameplay Configurations, Multipliers, Player Speed, Critical Hits & Particle Lifecycle.
 """
 
