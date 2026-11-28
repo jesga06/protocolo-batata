@@ -143,7 +143,7 @@ class DroneCombate(DroneBase):
         Recebe e aplica modificadores mult_dano e mult_cadencia.
         Retorna lista de novos projéteis gerados.
         """
-        super().update(dt, jogador=jogador, *args, **kwargs)
+        super().update(dt, jogador, *args, **kwargs)
         if not self.ativo:
             return []
 

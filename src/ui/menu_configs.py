@@ -979,7 +979,7 @@ class MenuConfigs:
         self._desenhar_painel_inspetor(screen)
 
         if self._toast_conflito_timer > 0.0 and self._toast_conflito:
-            t_surf = self._fonte_btn.render(self._toast_conflito, True, _C_AMBAR if "_C_AMBAR" in globals() else _C_AMBER)
+            t_surf = self._fonte_btn.render(self._toast_conflito, True, _C_AMBER)
             t_rect = pygame.Rect(self._px(ox + 48), self._py(oy + 522), t_surf.get_width() + self._ps(20), self._ps(24))
             pygame.draw.rect(screen, (52, 24, 14), t_rect, border_radius=self._ps(5))
             pygame.draw.rect(screen, _C_AMBER, t_rect, width=max(1, self._ps(1)), border_radius=self._ps(5))

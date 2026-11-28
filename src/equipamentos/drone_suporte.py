@@ -42,7 +42,7 @@ class DroneSuporte(DroneBase):
         """
         Atualiza física orbital e atrai todos os drops no chão dentro do raio magnético de 150px em direção ao jogador.
         """
-        super().update(dt, jogador=jogador, *args, **kwargs)
+        super().update(dt, jogador, *args, **kwargs)
         if not self.ativo:
             return
 

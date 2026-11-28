@@ -1556,7 +1556,7 @@ class GameplayCombateMixin:
                 self.auto_fire_toggle_ativo = not getattr(self, "auto_fire_toggle_ativo", False)
                 self.toasts_coleta.append({
                     "texto": t("ui_geral", "toast_autofire_on") if self.auto_fire_toggle_ativo else t("ui_geral", "toast_autofire_off"),
-                    "cor": AZUL_CIANO if self.auto_fire_toggle_ativo else CINZA_TEXTO if "CINZA_TEXTO" in globals() else (180, 190, 205),
+                    "cor": AZUL_CIANO if self.auto_fire_toggle_ativo else (180, 190, 205),
                     "x": centro_jogador_x,
                     "y": self.jogador.y - 14,
                     "tempo": 1.1,
