@@ -6,6 +6,7 @@ Gerencia efeitos visuais de alta performance:
 - Ondas de choque expansivas e detritos de explosões
 """
 
+from collections import OrderedDict
 import math
 import random
 import pygame
@@ -254,7 +255,7 @@ class SistemaParticulas:
         self.low_graphics: bool = False
         self._acum_jato_chamas: float = 0.0
         self._surfs_onda_cache: dict[int, pygame.Surface] = {}
-        self._surfs_marca_cache: dict[int, pygame.Surface] = {}
+        self._surfs_marca_cache: OrderedDict[int, pygame.Surface] = OrderedDict()
         self._onda_scratch_surf: pygame.Surface | None = None
         if SistemaParticulas._fonte_dano is None:
             try:
@@ -672,9 +673,13 @@ class SistemaParticulas:
                         pygame.draw.circle(surf_m, (18, 16, 20, 145), (c, c), r_px)
                         pygame.draw.circle(surf_m, (8, 7, 10, 174), (c, c), max(1, int(r_px * 0.6)))
                         self._surfs_marca_cache[r_px] = surf_m
+                        if len(self._surfs_marca_cache) > 64:
+                            self._surfs_marca_cache.popitem(last=False)
+                    else:
+                        self._surfs_marca_cache.move_to_end(r_px)
                     surf_m.set_alpha(int(fator_vida * 255))
                     surf.blit(surf_m, (int(sx - c), int(sy - c)))
-                except Exception:
+                except pygame.error:
                     pass
 
         # 2. Cápsulas de latão rotacionando no chão (desaparecem em 1.5s)
@@ -752,7 +757,7 @@ class SistemaParticulas:
                         largura_linha = max(1, int(3 * (1.0 - prog_oc)))
                         pygame.draw.circle(scratch, cor_rgba, (cx, cy), int(raio), width=largura_linha)
                         screen.blit(scratch, (int(tx - cx), int(ty - cy)), area=(0, 0, dim, dim))
-                    except Exception:
+                    except pygame.error:
                         pass
 
         # 1b. Renderiza arcos dourados de parry (120°)

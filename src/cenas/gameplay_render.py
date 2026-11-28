@@ -3,6 +3,7 @@ Pipeline de Renderização, Câmera/VSync/Iluminação, HUD In-World e Overlays 
 Extraído de GameplayScene como mixin behavior-preserving (GameplayRenderMixin).
 """
 
+from collections import OrderedDict
 import math
 import os
 import random
@@ -119,12 +120,21 @@ class GameplayRenderMixin:
         familia, tam_logico, bold = self._fontes_spec[chave]
         px = max(8, int(round(tam_logico * scale)))
         cache_k = (chave, px)
-        if cache_k not in self._fontes_nativas_cache:
-            if familia == "mono" or "mono" in str(familia).lower():
-                self._fontes_nativas_cache[cache_k] = carregar_fonte_mono(px, bold=bold)
+        cache = self._fontes_nativas_cache
+        if cache_k in cache:
+            if isinstance(cache, OrderedDict):
+                cache.move_to_end(cache_k)
+            return cache[cache_k]
+        if familia == "mono" or "mono" in str(familia).lower():
+            cache[cache_k] = carregar_fonte_mono(px, bold=bold)
+        else:
+            cache[cache_k] = carregar_fonte_sans(px, bold=bold)
+        while len(cache) > 64:
+            if isinstance(cache, OrderedDict):
+                cache.popitem(last=False)
             else:
-                self._fontes_nativas_cache[cache_k] = carregar_fonte_sans(px, bold=bold)
-        return self._fontes_nativas_cache[cache_k]
+                del cache[next(iter(cache))]
+        return cache[cache_k]
 
     def _escalar_surf_nativa(self, surf: pygame.Surface | None, w: int, h: int) -> pygame.Surface | None:
         if surf is None:

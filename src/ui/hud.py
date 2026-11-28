@@ -5,6 +5,7 @@ Gerencia a renderização de elementos de tela em estética Cyber-Office:
 - Barra compacta de XP e Barra compacta de Mini-Boss / Chefe com timer vivo de superaquecimento
 """
 
+from collections import OrderedDict
 import math
 import pygame
 from src.utils.constantes import (
@@ -117,7 +118,7 @@ class HUD:
         self._fonte_pin_recomp = self._obter_fonte_nativa("sans", 8, bold=True)
         self._fonte_pin_num = self._obter_fonte_nativa("mono", 9, bold=True)
         self._fonte_banner_sub = self._obter_fonte_nativa("sans", 9, bold=False)
-        self._painel_surf_cache: dict[tuple[int, int, int], pygame.Surface] = {}
+        self._painel_surf_cache: OrderedDict[tuple[int, int, int], pygame.Surface] = OrderedDict()
         self._pin_card_cache: dict[str, tuple[tuple, pygame.Surface]] = {}
 
     @staticmethod
@@ -144,11 +145,16 @@ class HUD:
 
     def _obter_painel_translucido(self, w: int, h: int, raio: int = 5) -> pygame.Surface:
         chave = (max(1, int(w)), max(1, int(h)), max(0, int(raio)))
-        if chave not in self._painel_surf_cache:
-            surf = pygame.Surface((chave[0], chave[1]), pygame.SRCALPHA)
-            pygame.draw.rect(surf, COR_HUD_BG, (0, 0, chave[0], chave[1]), border_radius=chave[2])
-            self._painel_surf_cache[chave] = surf
-        return self._painel_surf_cache[chave]
+        cached = self._painel_surf_cache.get(chave)
+        if cached is not None:
+            self._painel_surf_cache.move_to_end(chave)
+            return cached
+        surf = pygame.Surface((chave[0], chave[1]), pygame.SRCALPHA)
+        pygame.draw.rect(surf, COR_HUD_BG, (0, 0, chave[0], chave[1]), border_radius=chave[2])
+        self._painel_surf_cache[chave] = surf
+        if len(self._painel_surf_cache) > 64:
+            self._painel_surf_cache.popitem(last=False)
+        return surf
 
     def _obter_fonte_xp(self, scale: float = 1.0):
         return self._obter_fonte_nativa("mono", 10, bold=True, scale=scale)
