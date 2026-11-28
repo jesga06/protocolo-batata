@@ -1,6 +1,5 @@
 """
 Catálogo e Definições de Dados do Sistema de Configurações — Protocolo: Batata
-SSOT: CONFIGURACOES.md
 Define todas as 30 configurações de gameplay desbloqueáveis e as 3 configurações de sistema (33 no total).
 """
 
@@ -1134,7 +1133,7 @@ CONFIGURACOES_GAMEPLAY: dict[str, ConfiguracaoDef] = {
 # CATÁLOGO DE CONFIGURAÇÕES DE SISTEMA (3 ITENS SEMPRE DISPONÍVEIS — SEM BUFFS)
 # =============================================================================
 
-# S1-S3: 3 Configurações canônicas de Sistema (SSOT: CONFIGURACOES.md)
+# S1-S3: 3 Configurações canônicas de Sistema
 CONFIGURACOES_SISTEMA: dict[str, ConfiguracaoDef] = {
     # S1. Volume Geral
     "volume_master": ConfiguracaoDef(

@@ -1,6 +1,5 @@
 """
 Modal de Level Up (3-Card Upgrade Draw) — Protocolo: Batata
-SSOT: CONFIGURACOES.md, s5.md, User Directives (Milestone & Pity Buffer Architecture)
 Exibe a tela modal interativa de seleção de 3 cartas ao subir de nível pelo SistemaXP.
 Pausa o gameplay, implementa arquitetura em tiers para consumíveis, posiciona configs de gameplay
 no card central (slot 2) em níveis de marco (múltiplos de 5) e mantém buffer de misericórdia (pity buffer).

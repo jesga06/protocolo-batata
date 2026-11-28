@@ -1,6 +1,5 @@
 """
 Calculadora de Efeitos e Modificadores de Gameplay — Protocolo: Batata
-SSOT: CONFIGURACOES.md
 Calcula o empilhamento multiplicativo puro de modificadores com base nas configurações
 desbloqueadas e ativas. Configurações não desbloqueadas são estritamente forçadas para
 o valor padrão neutro (sem nenhum buff).

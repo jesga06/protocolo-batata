@@ -1,6 +1,5 @@
 """
 Menu de Configurações do Jogo (In-Game e Menu Principal) — Protocolo: Batata
-SSOT: CONFIGURACOES.md, s5.md
 Permite ao jogador:
 - Aba 1: Visualizar e ajustar em tempo real as 20 configurações de gameplay desbloqueadas (bloqueadas ficam desabilitadas/grayed out).
 - Aba 2: Ajustar volumes (Master, Música, SFX).

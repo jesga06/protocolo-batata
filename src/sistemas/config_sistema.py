@@ -1,6 +1,5 @@
 """
 Gerenciador de Estado e Persistência de Configurações — Protocolo: Batata
-SSOT: CONFIGURACOES.md
 Gerencia o desbloqueio progressivo de configurações no Level-Up, seleção de valores ativos,
 exclusividade mútua, conquistas, loadout e serialização limpa no schema v2 em save.json.
 """
